@@ -726,7 +726,7 @@ In the :py:mod:`com1DFA` module, it is optional whether the parameters :math:`\e
 calculated using equations :eq:`eta-cv` and :eq:`tauy-cv`, for which the parameters :math:`\alpha_{1,2}`,
 :math:`\beta_{1,2}` and :math:`C_v` have to be set.
 
-Since the governing equations to be solved are depth-averaged, the shear rate :math:`\dot\gamma = \frac{du}{dz}`
+Since the governing equations to be solved are thickness-averaged, the shear rate :math:`\dot\gamma = \frac{du}{dz}`
 cannot be computed directly. Assuming a parabolic vertical flow velocity distribution the integration over the flow thickness results 
 in following substitution :cite:`Iv1997, DeIv2001, GiFlSaHe2020`:
 
@@ -734,7 +734,7 @@ in following substitution :cite:`Iv1997, DeIv2001, GiFlSaHe2020`:
     \dot{\gamma} = \frac{3 \cdot \overline{u}}{\overline{h}}
     :label: shearRate_substitution
 
-where :math:`\overline{u}` is the depth-averaged flow velocity and :math:`\overline{h}` is the flow thickness.
+where :math:`\overline{u}` is the thickness-averaged flow velocity and :math:`\overline{h}` is the flow thickness.
 
 .. _obrienandjulien:
 
@@ -794,6 +794,101 @@ between shear stress and shear rate. The equation reads:
     :label: bingham
 
 The Bingham model is well-suited to homogeneous suspensions of fine particles at low shear rates (e.g. mudflows, :cite:`Ju2010`).
+
+.. _muI:
+
+Dense granular rheology: :math:`\mu(I)`
+"""""""""""""""""""""""""""""""""""""""""
+
+.. Note:: There is no calibrated :math:`\mu(I)` parameter set for snow avalanches. The defaults are exploratory
+    placeholders (friction angles and :math:`I_0` from the ping-pong ball fit of :cite:`TsMaNi2020`).
+
+The :math:`\mu(I)` rheology :cite:`GDRMiDi2004, JoFoPo2006` describes dense, dry, cohesionless granular flow with a
+friction coefficient that depends on the inertial number :math:`I`. It is selected with ``frictModel = muI``.
+In its thickness-averaged form :cite:`FoPo2003, GrEd2014` the bottom shear stress reads:
+
+.. math::
+    \tau^{(b)} = \mu(I)\,\sigma^{(b)}
+    :label: muI-tau
+
+.. math::
+    \mu(I) = \mu_s + \frac{\mu_2 - \mu_s}{I_0 / I + 1} = \mu_s + (\mu_2 - \mu_s)\,\frac{I}{I_0 + I}
+    :label: muI-mu
+
+with :math:`\mu = \mu_s` at :math:`I = 0` and :math:`\mu \to \mu_2` for large :math:`I`. The inertial number is the
+ratio of the time scale of grain rearrangement to the time scale of shear:
+
+.. math::
+    I = \frac{\dot\gamma\,d}{\sqrt{\sigma^{(b)} / \rho_g}}
+    :label: muI-inertial
+
+with the grain diameter :math:`d` and the grain (not the bulk) density :math:`\rho_g`. The shear rate is expressed with
+thickness-averaged quantities:
+
+.. math::
+    \dot\gamma = c_\gamma \frac{\overline{u}}{\overline{h}}, \qquad c_\gamma = \frac{5}{2}
+    :label: muI-shearRate
+
+In steady uniform flow :math:`I` is independent of thickness, which results in a Bagnold velocity profile
+:math:`u(z) \propto h^{3/2} - (h - z)^{3/2}` with the basal shear rate :math:`\dot\gamma_b = \frac{5}{2}\,\overline{u} /
+\overline{h}` (same closure as in :cite:`TsMaNi2020`). The factor 3 of equation :eq:`shearRate_substitution` (parabolic
+profile) would overestimate :math:`I` by 20 %. :math:`c_\gamma` is configurable (``muIShearFactor``) because measured
+snow velocity profiles are neither Bagnold nor parabolic. The parameters :math:`\mu_s`, :math:`\mu_2`, :math:`I_0`,
+:math:`d`, :math:`\rho_g` and :math:`c_\gamma` are set with the ``muI*`` options in the configuration file.
+
+.. Note:: :math:`I / I_0` depends on :math:`d`, :math:`I_0` and :math:`\rho_g` only through the combination
+    :math:`d / (I_0 \sqrt{\rho / \rho_g})` (:math:`\rho` is the flow density), i.e. the three parameters carry one
+    degree of freedom. For a calibration fix two of them and fit only :math:`d`. :cite:`TsMaNi2020` observe this
+    effect: the best fit for a ping-pong ball avalanche required :math:`d = 10` cm instead of the real 3.8 cm. The
+    default :math:`d` is a placeholder and not a snow granule size: with measured granule sizes
+    (:math:`d \approx 0.1` m, :cite:`BaMcA2009`) the flow runs at :math:`\mu \approx \mu_2` and the runout is much
+    shorter.
+
+Applicability
++++++++++++++
+
+In steady uniform flow :math:`\mu(I) = \tan\theta`, which has a solution only for
+:math:`\mu_s < \tan\theta < \mu_2`. The inertial number and the thickness-averaged velocity are then (Pouliquen flow
+rule, :cite:`GrEd2014`):
+
+.. math::
+    I^* = I_0\,\frac{\tan\theta - \mu_s}{\mu_2 - \tan\theta}, \qquad
+    \overline{u}^* = \frac{2}{5}\,\frac{I^*}{d}\,\sqrt{\frac{\rho}{\rho_g}\,g\cos\theta}\;\overline{h}^{3/2}
+    :label: muI-steady
+
+- Below :math:`\arctan\mu_s` the flow stops (as for Coulomb friction).
+- Above :math:`\arctan\mu_2` there is no steady state: the friction saturates at :math:`\mu_2\,\sigma^{(b)}` and the
+  flow accelerates without a velocity limit. A turbulent (Voellmy-like) term is not included.
+
+For snow avalanches the following applies:
+
+- At avalanche scale (e.g. :math:`d = 0.1` m, :math:`\overline{u} = 20-30` m/s, :math:`\overline{h} = 1-2` m,
+  :math:`\theta = 30^\circ`) :math:`I / I_0 \approx 3-6`. The model then behaves like Coulomb friction with
+  :math:`\mu_2` while moving and :math:`\mu_s` near rest. Realistic runout therefore requires a low :math:`\mu_2`,
+  which allows high velocities on slopes steeper than :math:`\arctan\mu_2`.
+- Measured snow velocity profiles are not Bagnold profiles (:cite:`KeTiMcE2004, KeBaSoBu2009`), so the shear rate
+  closure is uncertain.
+- The model has no cohesion and cannot represent wet snow.
+
+.. list-table:: Literature values (not mu(I) calibrations for snow)
+    :header-rows: 1
+    :widths: 25 75
+
+    * - Source
+      - Values
+    * - :cite:`TsMaNi2020`
+      - Ping-pong ball avalanche, thickness-averaged :math:`\mu(I)`, :math:`I_0 = 0.3`, best fit
+        :math:`\delta_s = 20^\circ`, :math:`\delta_2 = 32^\circ`, :math:`d = 10` cm (tested 0.1 mm - 10 cm)
+    * - :cite:`RoChBeOuNaCo2008`
+      - Chute flows of dense dry snow between :math:`33^\circ` and :math:`42^\circ`
+        (:math:`\mu_s \approx 0.65`, :math:`\mu_2 \approx 0.90`); chute scale, flow thickness of decimetres, too
+        frictional for field-scale runout
+    * - :cite:`PlBaJa2007`
+      - Coulomb coefficient 0.22 - 0.55 (Weissfluhjoch force plates)
+    * - :cite:`RaKoHuFe2018`
+      - :math:`\mu = 0.26` for the Wolfsgruben avalanche (Voellmy-like friction)
+    * - :cite:`BaMcA2009`
+      - Grain size: deposit medians 5 - 16 cm
 
 Dam
 ~~~
