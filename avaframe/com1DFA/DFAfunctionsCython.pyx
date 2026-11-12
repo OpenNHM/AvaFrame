@@ -33,9 +33,11 @@ def computeForceC(cfg, particles, fields, dem, int frictType, int entrType, int 
   Cython implementation implementation
 
   Entrainment is computed in two passes. First, the forces and the requested entrained mass of every particle are
-  computed and summed per cell. Second, mass, velocity and enthalpy of the particles are updated. For the TJEM
-  entrainment model (entrType == 2) the requested mass is rationed in cells where it exceeds the entrainable mass
-  (same factor for all particles of a cell, so the result does not depend on the particle order).
+  computed and summed per node. Second, mass, velocity and enthalpy of the particles are updated. For the TJEM
+  entrainment model (entrType == 2) the requested mass is rationed at nodes where it exceeds the entrainable mass
+  (same factor for all particles taking mass from a node, so the result does not depend on the particle order).
+  The entrainable mass is read and removed at the nearest node, or, if adaptSfcEntrainment = 1, at the 4 nodes
+  around the particle (bilinear weights).
 
   Parameters
   ----------
@@ -179,11 +181,24 @@ def computeForceC(cfg, particles, fields, dem, int frictType, int entrType, int 
   cdef double[:] dMDet = np.zeros(nPart, dtype=np.float64)
   cdef double[:] gEff = np.zeros(nPart, dtype=np.float64)
   cdef double[:] curvAcc = np.zeros(nPart, dtype=np.float64)
-  # requested entrainment (dM, areaEntrArray, uMagArray) and total requested mass per cell, passed on to the
+  # requested entrainment (dM, areaEntrArray, uMagArray) and total requested mass per node, passed on to the
   # second pass where entrainment is rationed
   cdef double[:] areaEntrArray = np.zeros(nPart, dtype=np.float64)
   cdef double[:] uMagArray = np.zeros(nPart, dtype=np.float64)
   cdef double[:, :] entrDemand = np.zeros((nrows, ncols), dtype=np.float64)
+  # entrainment: lower left node of the particle's cell and share of the entrained mass taken from each of the
+  # 4 nodes (same interpolation weights as for all other grid fields). Only if the surface is adapted due to
+  # entrainment, otherwise the entrainable mass is read and removed at the nearest node
+  cdef int adaptSfcEntrainment = cfg.getint('adaptSfcEntrainment', fallback=0)
+  cdef int[:] entActive = np.zeros(nPart, dtype=np.intc)
+  cdef int[:] entLx0 = np.zeros(nPart, dtype=np.intc)
+  cdef int[:] entLy0 = np.zeros(nPart, dtype=np.intc)
+  cdef double[:, :] entShare = np.zeros((nPart, 4), dtype=np.float64)
+  cdef int ind1[4]
+  cdef int ind2[4]
+  cdef int i, indNodeX, indNodeY
+  cdef double entrMassAvail, massNode, dmScaled
+  cdef double shareScaled[4]
   # declare intermediate step variables
   cdef int indCellX, indCellY
   cdef double entrAvailable, entrScale
@@ -203,6 +218,8 @@ def computeForceC(cfg, particles, fields, dem, int frictType, int entrType, int 
   cdef double wEnd[4]
   cdef int k
 
+  ind1[:] = [0, 1, 0, 1]
+  ind2[:] = [0, 0, 1, 1]
   force = {}
   # loop on particles
   for k in range(nPart):
@@ -406,11 +423,33 @@ def computeForceC(cfg, particles, fields, dem, int frictType, int entrType, int 
           else:
             tau = 0.0
 
+      # entrainable mass [kg/m²] at the particle location: if the surface is adapted due to entrainment,
+      # interpolated from the 4 surrounding nodes with the same weights as all other grid fields (e.g. normals,
+      # flow thickness), otherwise at the nearest node (the whole entrained mass is taken from this node)
+      if adaptSfcEntrainment == 1:
+        entrMassCell = 0.0
+        entrMassAvail = 0.0
+        for i in range(4):
+          indNodeX = Lx0 + ind1[i]
+          indNodeY = Ly0 + ind2[i]
+          massNode = w[i] * entrMassRaster[indNodeY, indNodeX] * areaRatser[indNodeY, indNodeX]
+          entrMassCell = entrMassCell + w[i] * entrMassRaster[indNodeY, indNodeX]
+          entrMassAvail = entrMassAvail + massNode
+          entShare[k, i] = massNode
+        entLx0[k] = Lx0
+        entLy0[k] = Ly0
+      else:
+        entrMassCell = entrMassRaster[indCellY, indCellX]
+        entrMassAvail = 1.0
+        entShare[k, 0] = 1.0
+        entLx0[k] = indCellX
+        entLy0[k] = indCellY
+
       # select entrainment model
       # compute requested entrained mass and update tau (in case of TJEM)
-      # the mass is rationed in the second pass if the particles of a cell request more than the cell holds
-      entrMassCell = entrMassRaster[indCellY, indCellX]
+      # the mass is rationed in the second pass if the particles of a node request more than the node holds
       if entrMassCell > 0.0:
+        entActive[k] = 1
         dm = 0.0
         areaEntrPart = 0.0
         if entrType == 1:
@@ -419,7 +458,14 @@ def computeForceC(cfg, particles, fields, dem, int frictType, int entrType, int 
             dm, areaEntrPart, tau = computeEntMassAndForceTjem(dt, entrMassCell, areaPart, uMag, tau, bedShearStrength, velMagMin)
         dM[k] = dm
         areaEntrArray[k] = areaEntrPart
-        entrDemand[indCellY, indCellX] = entrDemand[indCellY, indCellX] + dm
+        # share of the entrained mass taken from each node: in proportion to w_i * mass_i (a node without
+        # entrainable mass does not contribute), or completely from the nearest node
+        for i in range(4):
+          entShare[k, i] = entShare[k, i] / entrMassAvail
+          if entShare[k, i] > 0.0:
+            indNodeX = entLx0[k] + ind1[i]
+            indNodeY = entLy0[k] + ind2[i]
+            entrDemand[indNodeY, indNodeX] = entrDemand[indNodeY, indNodeX] + entShare[k, i] * dm
       # adding bottom shear resistance contribution
       # norm of the friction force >=0 (if 0 -> detatchment)
       forceBotTang = - areaPart * tau
@@ -462,31 +508,52 @@ def computeForceC(cfg, particles, fields, dem, int frictType, int entrType, int 
       indCellX = indXDEM[k]
       indCellY = indYDEM[k]
 
-      # entrainment
-      entrMassCell = entrMassRaster[indCellY, indCellX]
-      if entrMassCell > 0.0:
+      # entrainment (the entrainable mass at the particle location was > 0 in the first pass)
+      if entActive[k] == 1:
         dm = dM[k]
         areaEntrPart = areaEntrArray[k]
 
-        # all particles of a cell are scaled with the same factor, so the result does not depend on the order
-        # of the particles and the cell is never emptied more than once
+        # the share taken from an over-subscribed node is scaled with the same factor for all particles taking
+        # mass from this node, so the result does not depend on the order of the particles and a node is never
+        # emptied more than once (with the nearest node: one factor per cell)
         # TODO: rationing is only applied to the TJEM entrainment model for now because it changes the samosAT
         # results too much. To enable it for samosAT as well: use (entrType == 1 or entrType == 2) in the check
         # below, extend the rationing tests in test_DFAfunctionsCython.py to entrType 1 (adapt
         # test_computeForceCEntrainmentRationingOnlyTjem), rerun the standard tests and update the benchmarks
-        entrAvailable = entrMassCell * areaRatser[indCellY, indCellX]
-        if entrType == 2 and entrDemand[indCellY, indCellX] > entrAvailable:
-          entrScale = entrAvailable / entrDemand[indCellY, indCellX]
-          dm = dm * entrScale
-          areaEntrPart = areaEntrPart * entrScale
+        if entrType == 2 and dm > 0.0:
+          dmScaled = 0.0
+          for i in range(4):
+            shareScaled[i] = 0.0
+            if entShare[k, i] <= 0.0:
+              continue
+            indNodeX = entLx0[k] + ind1[i]
+            indNodeY = entLy0[k] + ind2[i]
+            entrAvailable = entrMassRaster[indNodeY, indNodeX] * areaRatser[indNodeY, indNodeX]
+            entrScale = 1.0
+            if entrDemand[indNodeY, indNodeX] > entrAvailable:
+              entrScale = entrAvailable / entrDemand[indNodeY, indNodeX]
+            shareScaled[i] = entShare[k, i] * entrScale
+            dmScaled = dmScaled + shareScaled[i] * dm
+          if dmScaled < dm:
+            # new shares of the (reduced) entrained mass
+            for i in range(4):
+              if dmScaled > 0.0:
+                entShare[k, i] = shareScaled[i] * dm / dmScaled
+              else:
+                entShare[k, i] = 0.0
+            areaEntrPart = areaEntrPart * dmScaled / dm
+            dm = dmScaled
 
         # speed loss due to energy loss due to entrained mass
         dEnergyEntr = areaEntrPart * entShearResistance + dm * entDefResistance
 
         # if wetSnow case compute total enthalpy of particles with entrainment
         if frictType == 4 and dm > 0.0:
-          # enthalpy change due to entrained mass
-          entrEnthCell = entrEnthRaster[indCellY, indCellX]
+          # enthalpy change due to entrained mass (enthalpy of the nodes the mass is taken from)
+          entrEnthCell = 0.0
+          for i in range(4):
+            if entShare[k, i] > 0.0:
+              entrEnthCell = entrEnthCell + entShare[k, i] * entrEnthRaster[entLy0[k] + ind2[i], entLx0[k] + ind1[i]]
           dTotalEnthalpy = (entrEnthCell + gravAcc * z) * dm
           totalEnthalpy = (totalEnthalpyArray[k] * m + dTotalEnthalpy)
 
@@ -548,19 +615,25 @@ def computeForceC(cfg, particles, fields, dem, int frictType, int entrType, int 
   particles['totalEnthalpy'] = np.asarray(totalEnthalpyArray)
 
   # update mass available for entrainement
-  # with rationing (TJEM) the entrained mass never exceeds the available mass (the check for < 0 only guards
-  # against rounding), without it (samosAT) the raster is clamped at 0
+  # the entrained mass of each particle is removed from the 4 nodes around its position (start of the time step)
+  # in proportion to w_i * mass_i (entShare) if adaptSfcEntrainment = 1, otherwise from the nearest node
+  # with rationing (TJEM) the entrained mass never exceeds the available mass of a node (the check for < 0 only
+  # guards against rounding), without it (samosAT) the raster is clamped at 0
   for k in range(nPart):
-    indCellX = indXDEM[k]
-    indCellY = indYDEM[k]
-    entrMassCell = entrMassRaster[indCellY, indCellX]
-    areaCell = areaRatser[indCellY, indCellX]
     dm = dM[k]
-    # update surface entrainment mass available
-    entrMassCell = entrMassCell - dm/areaCell
-    if entrMassCell < 0:
-      entrMassCell = 0
-    entrMassRaster[indCellY, indCellX] = entrMassCell
+    if dm <= 0.0:
+      continue
+    for i in range(4):
+      if entShare[k, i] <= 0.0:
+        continue
+      indNodeX = entLx0[k] + ind1[i]
+      indNodeY = entLy0[k] + ind2[i]
+      areaCell = areaRatser[indNodeY, indNodeX]
+      # update surface entrainment mass available
+      entrMassCell = entrMassRaster[indNodeY, indNodeX] - entShare[k, i] * dm / areaCell
+      if entrMassCell < 0:
+        entrMassCell = 0
+      entrMassRaster[indNodeY, indNodeX] = entrMassCell
   fields['entrMassRaster'] = np.asarray(entrMassRaster).copy()
 
   return particles, force, fields
