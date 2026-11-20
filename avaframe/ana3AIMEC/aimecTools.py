@@ -1836,6 +1836,7 @@ def addFieldsToDF(inputsDF):
         "dataType",
         "runoutLineDiff_line_RMSE",
         "runoutLineDiff_poly_RMSE",
+        "maxPFV",
     ]
 
     emptyStrFields = [
@@ -1883,6 +1884,7 @@ def createReferenceDF(pathDict):
         "reference_name",
         "reference_filePath",
         "dataType",
+        "reference_FileType",
     ]
 
     # create empty dataframe
@@ -1904,6 +1906,7 @@ def createReferenceDF(pathDict):
                 referenceDF = pd.concat([referenceDF, newLine], ignore_index=False)
                 referenceDF.loc[hashRef, "dataType"] = "reference"
                 referenceDF.loc[hashRef, "reference_Type"] = refFile.stem.split("_")[1]
+                referenceDF.loc[hashRef, "reference_FileType"] = refFile.stem.split("_")[-1]
 
     # TODO add here if additional info read from shp or a textfile?
 

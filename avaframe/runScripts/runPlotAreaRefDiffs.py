@@ -24,7 +24,15 @@ from avaframe.in3Utils import cfgHandling
 
 # TODO: create a function for this not located in runScript
 def runPlotAreaRefDiffs(
-    thresholdValueSimulation, modName, allResults, resType, layer="", simName="", alpha=1, beta=1
+    thresholdValueSimulation,
+    modName,
+    allResults,
+    resType,
+    layer="",
+    simName="",
+    alpha=1,
+    beta=1,
+    maxPFV=None,
 ):
     """compute the area indicators comparing a simulation result to a reference polygon
 
@@ -127,6 +135,7 @@ def runPlotAreaRefDiffs(
                 beta,
                 allResults,
                 resType,
+                maxPFV=maxPFV,
             )
 
     else:

@@ -60,7 +60,9 @@ def calcArealIndicatorsAndAimec(cfgOpt, avalancheDir):
     rasterTransfo, resAnalysisDF, plotDict, _, pathDict = ana3AIMEC.fullAimecAnalysis(avalancheDir, cfgAIMEC)
 
 
-def calcArealIndicatorsAndAimecOneAtATime(cfgOpt, avalancheDir, aimecInfo, simName, allResults):
+def calcArealIndicatorsAndAimecOneAtATime(
+    cfgOpt, avalancheDir, aimecInfo, simName, allResults, preprocessing=False
+):
     """
     Calculate areal indicators between reference polygon and simulation and AIMEC analysis and save data in ana3AIMEC
     and out1Peak.
@@ -83,21 +85,7 @@ def calcArealIndicatorsAndAimecOneAtATime(cfgOpt, avalancheDir, aimecInfo, simNa
 
     """
 
-    # Areal indicators
-    # TODO: make layer information more prominent - handle differently?
-    resType = cfgOpt["GENERAL"]["resType"]
-    thresholdValueSimulation = cfgOpt.getfloat("GENERAL", "thresholdValueSimulation")
     modName = cfgOpt["GENERAL"]["modName"]
-    allResults = runPlotAreaRefDiffs(
-        thresholdValueSimulation,
-        modName,
-        allResults,
-        resType,
-        layer=cfgOpt["GENERAL"]["layer"],
-        simName=simName,
-        alpha=cfgOpt["LOSS_PARAMETERS"].getfloat("tverskyAlpha"),
-        beta=cfgOpt["LOSS_PARAMETERS"].getfloat("tverskyBeta"),
-    )
 
     # AIMEC runoutline comparison
     resAnalysisDF = ana3AIMEC.addSimToResAnalysisDFForRunoutComparison(
@@ -111,6 +99,22 @@ def calcArealIndicatorsAndAimecOneAtATime(cfgOpt, avalancheDir, aimecInfo, simNa
     # save resAnalysisFillDF to file
     resAnalysisDFFullPath = pathlib.Path(aimecInfo["pathDict"]["pathResult"], "resAnalysisDFFull.csv")
     resAnalysisDFFull.to_csv(resAnalysisDFFullPath)
+
+    # Areal indicators
+    # TODO: make layer information more prominent - handle differently?
+    resType = cfgOpt["GENERAL"]["resType"]
+    thresholdValueSimulation = cfgOpt.getfloat("GENERAL", "thresholdValueSimulation")
+    allResults = runPlotAreaRefDiffs(
+        thresholdValueSimulation,
+        modName,
+        allResults,
+        resType,
+        layer=cfgOpt["GENERAL"]["layer"],
+        simName=simName,
+        alpha=cfgOpt["LOSS_PARAMETERS"].getfloat("tverskyAlpha"),
+        beta=cfgOpt["LOSS_PARAMETERS"].getfloat("tverskyBeta"),
+        maxPFV=resAnalysisDF["maxPFV"].to_numpy(),
+    )
 
     return aimecInfo, allResults
 
@@ -257,8 +261,20 @@ def addLossMetrics(df, referenceDF, cfg):
 
     # Runout
     # RMSE divided with Runout length of Reference
-    sRunoutRef = referenceDF['reference_sRunout'].values
-    runoutRMSE = df['runoutLineDiff_poly_RMSE']
+    # fetch type of file used to define runout
+    runoutReferenceType = cfg["LOSS_PARAMETERS"]["runoutReferenceType"]
+    if runoutReferenceType not in ["POLY", "LINE"]:
+        message = (
+            'Chosen runout reference type must be "LINE" or "POLY", %s is not a valid option'
+            % runoutReferenceType
+        )
+        log.error(message)
+        raise ValueError(message)
+    # fetch reference runout and RMSE between reference and runout line derived from simulation
+    sRunoutRef = referenceDF.loc[
+        referenceDF["reference_FileType"] == runoutReferenceType, "reference_sRunout"
+    ].squeeze()
+    runoutRMSE = df["runoutLineDiff_%s_RMSE" % runoutReferenceType.lower()]
     df['runoutRMSENormalised'] = runoutRMSE / sRunoutRef  # 0 is good, 1 is bad
 
     # Weights
@@ -345,10 +361,15 @@ def buildFinalDF(avalancheDir, varParList, cfg, modName):
 
     # Add optimisation variables
     finalDF = addLossMetrics(df_merged, referenceDF, cfg)
+
+    # save the finalDF in a preprocessing folder
+    outDirDF = pathlib.Path(avalancheDir, "Outputs", "ana6Optimisation", "preprocessing")
+    fU.makeADir(outDirDF)
+    finalDF.to_csv((outDirDF / "finalDFPreprocessing.csv"), index=False)
     return finalDF
 
 
-def createDFParameterLoss(df, paramSelected):
+def createDFParameterLoss(df, paramSelected, lossVariable="optimisationVariable"):
     """
     Create DataFrames linking selected parameters with the loss function.
     The meaning of selected depends on the chosen scenario. If Morris sensitivity analysis is not run beforehand, all
@@ -362,7 +383,8 @@ def createDFParameterLoss(df, paramSelected):
     paramSelected : list of str
         List of parameters to include in the output DataFrames. This determines which parameters will be used for
         optimisation and depends on the scenario.
-
+    lossVariable : str
+        name of variable used for the loss function, default is the optimisation variable
     Returns
     -------
     paramLossDF : pandas.DataFrame
@@ -374,10 +396,10 @@ def createDFParameterLoss(df, paramSelected):
     """
     paramLossDF = df[paramSelected].copy()
     paramLossDFScaled = (paramLossDF - paramLossDF.min()) / (paramLossDF.max() - paramLossDF.min())  # normalise
-    paramLossDF['Loss'] = df[
-        'optimisationVariable']
-    paramLossDFScaled['Loss'] = df[
-        'optimisationVariable']
+    paramLossDF["Loss"] = df[lossVariable]
+    paramLossDFScaled["Loss"] = df[lossVariable]
+    # paramLossDFScaled["simHash"] = df["simHash"]
+    # paramLossDF["simHash"] = df["simHash"]
     return paramLossDF, paramLossDFScaled
 
 

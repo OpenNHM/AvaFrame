@@ -925,6 +925,13 @@ def addSimToResAnalysisDFForRunoutComparison(avalancheDir, simName, comModule, a
     resTypeCol = aimecTools.resolveResTypeColumn(
         resAnalysisDF.loc[refSimRowHash], runoutResType, runoutLayer
     )
+
+    if "pfv" in cfgSetup["resTypes"]:
+        # add max velocity info
+        velTypeCol = aimecTools.resolveResTypeColumn(resAnalysisDF.loc[refSimRowHash], "pfv", runoutLayer)
+        velFile = resAnalysisDF.loc[refSimRowHash, velTypeCol]
+        velRaster = IOf.readRaster(velFile)
+        resAnalysisDF.loc[refSimRowHash, "maxPFV"] = np.nanmax(velRaster["rasterData"])
     inputFiles = resAnalysisDF.loc[refSimRowHash, resTypeCol]
     if isinstance(inputFiles, pathlib.PurePath):
         rasterData = IOf.readRaster(inputFiles)

@@ -113,6 +113,7 @@ def plotAreaDiff(
     simName,
     cropFile=None,
     Tversky="",
+    maxPFV=None,
 ):
     """plot comparison of reference and simulation and area indicators
 
@@ -230,6 +231,18 @@ def plotAreaDiff(
             alpha=0.75,
             zorder=5,
         )
+    if maxPFV != None:
+        ax[0].text(
+            0.01,
+            0.01,
+            ("max pfv: %.4f " % (maxPFV)),
+            horizontalalignment="left",
+            verticalalignment="bottom",
+            transform=ax[0].transAxes,
+            color="darkgrey",
+            alpha=0.75,
+            zorder=5,
+        )
     title = str(
         "Affected area based on %s %.2f %s"
         % (resType, thresholdValueSimulation, pU.cfgPlotUtils["unit" + resType])
@@ -297,6 +310,7 @@ def mainAreaDiffAndPlot(
     beta,
     allResults,
     resType,
+    maxPFV=None,
 ):
     """ " compute areal indicators (true positive, true negative, false negative, false positive) between a reference polygon
     and simulation raster using a cropFile to define the area of interest
@@ -359,6 +373,7 @@ def mainAreaDiffAndPlot(
         simName,
         cropFile=cropFile,
         Tversky=TverskyScore,
+        maxPFV=maxPFV,
     )
     allResults.append(
         {
