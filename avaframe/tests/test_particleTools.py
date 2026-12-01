@@ -257,6 +257,90 @@ def test_mergeParticleDict(capfd):
     assert np.allclose(particles['ID'], np.arange(9), atol=atol)
 
 
+def test_isParticleArray():
+    """ numpy scalars must not be classified as particle arrays, even if there is only one particle """
+    assert particleTools.isParticleArray(np.zeros(3), 3)
+    assert particleTools.isParticleArray(np.zeros(1), 1)
+    assert particleTools.isParticleArray(np.zeros(0), 0)
+    assert not particleTools.isParticleArray(np.zeros(3), 4)
+    assert not particleTools.isParticleArray(np.int64(1), 1)
+    assert not particleTools.isParticleArray(np.float64(2.5), 1)
+    assert not particleTools.isParticleArray(np.array(2.5), 1)
+
+
+def _singleParticleDict(x=0.0, m=1.0):
+    """ particles dictionary with exactly one particle, scalars as numpy types like in initializeParticles """
+    particles = {}
+    particles['nPart'] = np.int64(1)
+    particles['nID'] = np.int64(1)
+    particles['ID'] = np.arange(1)
+    particles['parentID'] = np.arange(1)
+    particles['m'] = np.array([m])
+    particles['x'] = np.array([x])
+    particles['y'] = np.zeros(1)
+    particles['z'] = np.zeros(1)
+    particles['mTot'] = np.sum(particles['m'])
+    particles['kineticEne'] = np.float64(3.0)
+    return particles
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_removePart_singleParticle(keep):
+    """ removing from a single particle must not turn numpy scalars into arrays """
+    particles = _singleParticleDict()
+    particles = particleTools.removePart(particles, np.array([keep]), int(not keep))
+
+    assert particles['nPart'] == int(keep)
+    assert np.size(particles['m']) == int(keep)
+    assert np.ndim(particles['nID']) == 0
+    assert particles['nID'] == 1
+    assert np.ndim(particles['kineticEne']) == 0
+    assert particles['kineticEne'] == 3.0
+
+
+def test_addParticles_singleParticle():
+    """ splitting the only particle must not fail on numpy scalars """
+    particles = _singleParticleDict(m=2.0)
+    particles = particleTools.addParticles(particles, 1, 0, 1.0, np.array([0.0, 1.0]), np.zeros(2),
+                                           np.zeros(2))
+
+    assert particles['nPart'] == 2
+    assert np.ndim(particles['nID']) == 0
+    assert particles['nID'] == 2
+    assert np.allclose(particles['ID'], np.arange(2))
+    assert np.allclose(particles['parentID'], np.array([0, 0]))
+    assert np.allclose(particles['m'], np.array([1.0, 1.0]))
+    assert np.allclose(particles['x'], np.array([0.0, 1.0]))
+    assert np.ndim(particles['kineticEne']) == 0
+
+
+def test_mergeParticleDict_singleParticle():
+    """ merging into a single particle must sum numpy scalars instead of appending them """
+    particles1 = _singleParticleDict(x=0.0, m=1.0)
+    particles2 = _singleParticleDict(x=1.0, m=2.0)
+    particles2['nPart'] = np.int64(2)
+    particles2['nID'] = np.int64(2)
+    particles2['ID'] = np.arange(2)
+    particles2['parentID'] = np.arange(2)
+    particles2['m'] = np.array([2.0, 3.0])
+    particles2['x'] = np.array([1.0, 2.0])
+    particles2['y'] = np.zeros(2)
+    particles2['z'] = np.zeros(2)
+    particles2['mTot'] = np.sum(particles2['m'])
+
+    particles = particleTools.mergeParticleDict(particles1, particles2)
+
+    assert particles['nPart'] == 3
+    assert np.ndim(particles['nID']) == 0
+    assert particles['nID'] == 3
+    assert np.allclose(particles['ID'], np.arange(3))
+    assert np.allclose(particles['m'], np.array([1.0, 2.0, 3.0]))
+    assert np.allclose(particles['x'], np.array([0.0, 1.0, 2.0]))
+    assert np.ndim(particles['mTot']) == 0
+    assert particles['mTot'] == 6.0
+    assert particles['kineticEne'] == 6.0
+
+
 def test_readPartFromPickle(tmp_path):
     """ test reading particle properties from pickle """
 
