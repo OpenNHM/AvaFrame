@@ -130,10 +130,10 @@ def test_makeColorMap():
     colormapDict4 = {"cmap": cmapCameri.hawaii.reversed(), "levels": [1.0, 10.0, 25.0, 50.0]}
     cmap4, colorsNew4, levelsNew4, norm4 = pU.makeColorMap(colormapDict4, levMin, levMax, continuous=False)
 
-    assert np.array_equal(colorsNew4[0, :], np.asarray([0.703779, 0.948977, 0.993775, 1.0]))
-    assert np.allclose(colorsNew4[1, :], np.asarray([0.638645, 0.946543, 0.974739, 1.0]), atol=1.0e-6)
-    assert np.allclose(colorsNew4[2, :], np.asarray([0.529715, 0.938416, 0.932588, 1.0]), atol=1.0e-6)
-    assert np.allclose(colorsNew4[3, :], np.asarray([0.398074, 0.911369, 0.826627, 1.0]), atol=1.0e-6)
+    # colors are sampled from the cmap at levels / levMax (RGB values of the cmap differ between cmcrameri versions)
+    colorsExpected4 = cmapCameri.hawaii.reversed()(np.asarray([1.0, 10.0, 25.0, 50.0]) / 400.0)
+    assert colorsNew4.shape == (4, 4)
+    assert np.allclose(colorsNew4, colorsExpected4, atol=1.0e-6)
     assert levelsNew4 == [1.0, 10.0, 25.0, 50.0, 400]
 
     # call function to be tested
