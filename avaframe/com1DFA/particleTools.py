@@ -197,6 +197,27 @@ def placeParticles(hCell, aCell, indx, indy, csz, massPerPart, nPPK, rng, cfg, r
     return xPart, yPart, mPart, n, aPart
 
 
+def isParticleArray(value, nPart):
+    """Check if value is an array holding one value per particle
+
+    numpy scalars (e.g. nID, mTot, kineticEne) also have a size of 1, so a pure size check would
+    classify them as particle arrays if there is exactly one particle. These are excluded here.
+
+    Parameters
+    ----------
+    value : any
+        value of a particles dictionary entry
+    nPart : int
+        number of particles
+
+    Returns
+    -------
+    isArray : bool
+        True if value is a numpy array (not a scalar) with nPart elements
+    """
+    return np.ndim(value) > 0 and np.size(value) == nPart
+
+
 def removePart(particles, mask, nRemove, reasonString="", snowSlide=0):
     """remove given particles
 
@@ -234,7 +255,7 @@ def removePart(particles, mask, nRemove, reasonString="", snowSlide=0):
             continue
         # for all keys in particles that are arrays of size nPart do:
         elif type(particles[key]).__module__ == np.__name__:
-            if np.size(particles[key]) == nPart:
+            if isParticleArray(particles[key], nPart):
                 particles[key] = np.extract(mask, particles[key])
 
     particles["mTot"] = np.sum(particles["m"])
@@ -304,7 +325,8 @@ def addParticles(particles, nAdd, ind, mNew, xNew, yNew, zNew):
                 nBondsParts = np.size(particles["bondPart"])
                 particles[key] = np.append(particles[key], nBondsParts * np.ones((nAdd)))
             # set the parent properties to new particles due to splitting
-            elif np.size(particles[key]) == nPart:
+            elif isParticleArray(particles[key], nPart):
+                # only arrays of size nPart
                 particles[key] = np.append(particles[key], particles[key][ind] * np.ones((nAdd)))
             # ToDo: maybe also update the h smartly
     return particles
@@ -563,9 +585,9 @@ def mergeParticleDict(particles1, particles2):
                 particles[key] = np.append(particles1[key], (particles2[key] + particles1["nID"]))
             # general case where the key value is an array with as many elements
             # as particles
-            elif np.size(particles1[key]) == nPart1:
+            elif isParticleArray(particles1[key], nPart1):
                 particles[key] = np.append(particles1[key], particles2[key])
-            # if the array is of size one, (potential energy, mTot...) we just
+            # if the value is a numpy scalar (potential energy, mTot, nID...) we just
             # sum the 2 values
             else:
                 particles[key] = particles1[key] + particles2[key]
