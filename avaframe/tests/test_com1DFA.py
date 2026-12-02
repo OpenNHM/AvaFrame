@@ -2087,6 +2087,21 @@ def test_exportFields(tmp_path):
     assert len(fieldsListTest2) == 15
     assert len(fieldsListTest3) == 3
 
+    # cumulated masses [kg] are exported as mass per area [kg/m²], FTDet as the cumulated detrained thickness
+    # (<= 0): - massDetCum / (rho * area)
+    outDir3 = pathlib.Path(tmp_path, "testDir3")
+    outDir3.mkdir()
+    cfg["GENERAL"]["resType"] = "massEntCum|massDetCum|massStopCum|FTDet"
+    cfg["GENERAL"]["rho"] = "200."
+    dem["areaRaster"] = np.full((5, 5), 2.0)
+    fieldsMass = {"massEntCum": ppr + 3.0, "massDetCum": ppr + 4.0, "massStopCum": ppr + 5.0}
+    com1DFA.exportFields(cfg, 40.00, fieldsMass, dem, outDir3, logName, TSave="final")
+    expectedFields = {"massEntCum": 1.5, "massDetCum": 2.0, "massStopCum": 2.5}
+    expectedFields["FTDet"] = -4.0 / (200.0 * 2.0)
+    for resType, expected in expectedFields.items():
+        exported = np.loadtxt(outDir3 / "peakFiles" / ("simNameTest_%s.asc" % resType), skiprows=6)
+        assert np.allclose(exported, expected)
+
 
 def test_initializeFields():
     """test initializing fieldgetSimTypeLists"""
@@ -2134,7 +2149,10 @@ def test_initializeFields():
     #    print("compute TA", fields["computeTA"])
     #    print("compute P", fields["computeP"])
 
-    assert len(fields) == 26
+    assert len(fields) == 28
+    assert np.sum(fields["massEntCum"]) == 0.0
+    assert np.sum(fields["massDetCum"]) == 0.0
+    assert np.sum(fields["massStopCum"]) == 0.0
     assert fields["computeTA"] is False
     assert fields["computeKE"] is False
     assert fields["computeP"]
@@ -2151,7 +2169,6 @@ def test_initializeFields():
     assert np.sum(fields["pft"]) != 0.0
     assert np.sum(fields["FT"]) != 0.0
     assert np.sum(fields["FM"]) != 0.0
-    assert np.sum(fields["dmDet"]) == 0.0
     assert np.sum(fields["sfcChange"]) == 0.0
     assert np.sum(fields["demAdapted"]) == 0.0
     assert np.sum(fields["FTDet"]) == 0.0
@@ -2169,7 +2186,7 @@ def test_initializeFields():
     }
     # call function to be tested
     particles, fields = com1DFA.initializeFields(cfg, dem, particles, "")
-    assert len(fields) == 26
+    assert len(fields) == 28
     assert fields["computeTA"]
     assert fields["computeKE"]
     assert fields["computeP"] is False

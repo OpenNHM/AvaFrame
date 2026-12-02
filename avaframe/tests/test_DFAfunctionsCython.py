@@ -1071,14 +1071,19 @@ def test_updateFieldsC_returns_owned_arrays():
         "pft": np.zeros((header["nrows"], header["ncols"])),
         "pta": np.zeros((header["nrows"], header["ncols"])),
         "pke": np.zeros((header["nrows"], header["ncols"])),
-        "dmDet": np.zeros((header["nrows"], header["ncols"])),
     }
 
     particles, fields = DFAfunC.updateFieldsC(cfg["GENERAL"], particles, dem, fields)
 
-    for key in ["FM", "FV", "Vx", "Vy", "Vz", "FT", "pfv", "pft", "dmDet", "FTStop", "FTDet", "FTEnt"]:
+    ownedKeys = ["FM", "FV", "Vx", "Vy", "Vz", "FT", "pfv", "pft", "FTStop", "FTDet", "FTEnt", "mStop", "mDet"]
+    for key in ownedKeys:
         assert fields[key].flags.owndata
         assert fields[key].base is None
+
+    # mDet is the detrained mass of the current call only (summed up over time in com1DFA as massDetCum)
+    assert np.sum(fields["mDet"]) == pytest.approx(4.0)
+    particles, fields = DFAfunC.updateFieldsC(cfg["GENERAL"], particles, dem, fields)
+    assert np.sum(fields["mDet"]) == pytest.approx(4.0)
 
 
 def test_computeCohesionForceC():
@@ -1522,7 +1527,6 @@ def test_computeForceC():
     assert np.allclose(forceFrictArray, test_forceFrictArray, rtol=1e-12, atol=0)
 
 
-<<<<<<< HEAD
 def _getMuIDefaults():
     """default flow density, gravity and mu(I) parameters of the com1DFA configuration as floats"""
     cfg = cfgUtils.getModuleConfig(com1DFA)["GENERAL"]
@@ -1559,40 +1563,10 @@ def _computeMuITau(uMag, h, theta=0.0, dt=1.0e-4, **muIParams):
         "dt": dt,
         "ID": np.array([1], dtype=np.int64),
         "totalEnthalpy": np.array([0.0]),
-=======
-def _entrainmentSetup(interpOption, adaptSfcEntrainment=1):
-    """one particle inside a cell with different entrainable mass on its 4 nodes"""
-    cfg = configparser.ConfigParser()
-    cfg.read(pathlib.Path(DFAfunC.__file__).parent / "com1DFACfg.ini")
-    cfgGen = cfg["GENERAL"]
-    # no artificial viscosity: velocity is only changed by entrainment
-    cfgGen["viscOption"] = "0"
-    cfgGen["entShearResistance"] = "0"
-    cfgGen["entDefResistance"] = "0"
-    cfgGen["interpOption"] = str(interpOption)
-    cfgGen["adaptSfcEntrainment"] = str(adaptSfcEntrainment)
-
-    nrows, ncols, csz = 3, 3, 5.0
-    particles = {
-        "nPart": 1,
-        "x": np.array([1.25]),
-        "y": np.array([2.0]),
-        "z": np.array([0.0]),
-        "ux": np.array([10.0]),
-        "uy": np.array([2.0]),
-        "uz": np.array([0.0]),
-        "m": np.array([2000.0]),
-        "h": np.array([1.0]),
-        "dt": 0.1,
-        "ID": np.array([1], dtype=np.int64),
-        "totalEnthalpy": np.array([0.0]),
-        # nearest node (used for the other rasters)
->>>>>>> c4bceb67 (add, adapt tests)
         "indXDEM": np.array([0], dtype=np.int32),
         "indYDEM": np.array([0], dtype=np.int32),
     }
     dem = {
-<<<<<<< HEAD
         "header": {"cellsize": 5, "nrows": nrows, "ncols": ncols},
         "rasterData": np.ones((nrows, ncols)),
         # rounded so that a vertical surface (theta = pi/2) has an exactly zero Nz
@@ -1688,7 +1662,39 @@ def test_computeForceCMuIShearFactor():
         return p["muII0"] * (mu - muS) / (mu2 - mu)
 
     assert getI(5.0) / getI(2.5) == pytest.approx(2.0, rel=1e-9)
-=======
+
+
+def _entrainmentSetup(interpOption, adaptSfcEntrainment=1):
+    """one particle inside a cell with different entrainable mass on its 4 nodes"""
+    cfg = configparser.ConfigParser()
+    cfg.read(pathlib.Path(DFAfunC.__file__).parent / "com1DFACfg.ini")
+    cfgGen = cfg["GENERAL"]
+    # no artificial viscosity: velocity is only changed by entrainment
+    cfgGen["viscOption"] = "0"
+    cfgGen["entShearResistance"] = "0"
+    cfgGen["entDefResistance"] = "0"
+    cfgGen["interpOption"] = str(interpOption)
+    cfgGen["adaptSfcEntrainment"] = str(adaptSfcEntrainment)
+
+    nrows, ncols, csz = 3, 3, 5.0
+    particles = {
+        "nPart": 1,
+        "x": np.array([1.25]),
+        "y": np.array([2.0]),
+        "z": np.array([0.0]),
+        "ux": np.array([10.0]),
+        "uy": np.array([2.0]),
+        "uz": np.array([0.0]),
+        "m": np.array([2000.0]),
+        "h": np.array([1.0]),
+        "dt": 0.1,
+        "ID": np.array([1], dtype=np.int64),
+        "totalEnthalpy": np.array([0.0]),
+        # nearest node (used for the other rasters)
+        "indXDEM": np.array([0], dtype=np.int32),
+        "indYDEM": np.array([0], dtype=np.int32),
+    }
+    dem = {
         "header": {"cellsize": csz, "nrows": nrows, "ncols": ncols},
         "rasterData": np.ones((nrows, ncols)),
         "Nx": np.zeros((nrows, ncols)),
@@ -1739,7 +1745,7 @@ def test_computeForceC_entrainmentBilinear(interpOption):
     share = massNode / massNode.sum()
 
     # frictType 2: coulomb
-    particles, force, fields = DFAfunC.computeForceC(cfgGen, particles, fields, dem, 2, 1)
+    particles, force, fields = DFAfunC.computeForceC(cfgGen, particles, fields, dem, 2, 1, 1)
     dm = force["dM"][0]
     assert dm > 0
     # dm is small compared to the available mass: no node is emptied (no clamping)
@@ -1778,7 +1784,7 @@ def test_computeForceC_entrainmentNearestNode(interpOption):
     area = dem["areaRaster"]
     m0 = particles["m"].copy()
 
-    particles, force, fields = DFAfunC.computeForceC(cfgGen, particles, fields, dem, 2, 1)
+    particles, force, fields = DFAfunC.computeForceC(cfgGen, particles, fields, dem, 2, 1, 1)
     dm = force["dM"][0]
     assert dm > 0
 
@@ -1792,9 +1798,8 @@ def test_computeForceC_entrainmentNearestNode(interpOption):
     # the entrained mass depends on the nearest node value only (here: twice the value of node [0, 0])
     cfgGen2, particles2, dem2, fields2 = _entrainmentSetup(interpOption, adaptSfcEntrainment=0)
     fields2["entrMassRaster"][0, 0] = 20.0
-    particles2, force2, fields2 = DFAfunC.computeForceC(cfgGen2, particles2, fields2, dem2, 2, 1)
+    particles2, force2, fields2 = DFAfunC.computeForceC(cfgGen2, particles2, fields2, dem2, 2, 1, 1)
     assert np.isclose(force2["dM"][0], dm)
->>>>>>> c4bceb67 (add, adapt tests)
 
 
 def test_updateInitialVelocity():

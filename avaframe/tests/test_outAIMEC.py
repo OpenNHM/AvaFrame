@@ -103,3 +103,90 @@ def test_plotSfcChangeAlongThalweg(tmp_path, sfcChangeCrossType):
 
     assert plotPath == tmp_path / "avaTest_simTest_sfcChangeCumAlongThalweg.png"
     assert plotPath.is_file()
+
+
+def _thalwegTestSetup():
+    """(s, l) grid, transformation info and runout field (contour lines) for the plots along the thalweg"""
+    s = np.arange(0.0, 100.0, 5.0)
+    l = np.linspace(-20.0, 20.0, 9)
+    sGrid, lGrid = np.meshgrid(s, l, indexing="ij")
+    runout = np.where(np.abs(lGrid) <= 10.0, 5.0, 0.0)
+    rasterTransfo = {
+        "s": s,
+        "l": l,
+        "cellSizeSL": 5.0,
+        "indStartOfRunout": 12,
+        "startOfRunoutAreaAngle": 10.0,
+        "labelRunout": "start of runout area",
+        "rasterArea": np.full(sGrid.shape, 25.0),
+    }
+    contourDict = oA.fetchContourLines(rasterTransfo, {"compData": runout, "simName": "simTest"}, 1.0, {})
+    return sGrid, lGrid, runout, rasterTransfo, contourDict
+
+
+@pytest.mark.parametrize("massCrossType", ["Mean", "Max"])
+def test_plotMassAlongThalweg(tmp_path, massCrossType):
+    """plot of the entrained, detrained and stopped mass along the thalweg is saved"""
+    sGrid, lGrid, runout, rasterTransfo, contourDict = _thalwegTestSetup()
+    flow = np.abs(lGrid) <= 10.0
+    # entrainment in the track, detrainment at the track margins, stopping in the runout
+    massRasters = {
+        "massEntCum": np.where(sGrid < 60.0, 60.0, 0.0) * (np.abs(lGrid) <= 5.0),
+        "massDetCum": np.where(sGrid < 60.0, 20.0, 0.0) * (np.abs(lGrid) == 10.0),
+        "massStopCum": np.where(sGrid >= 60.0, 300.0, 0.0) * flow,
+    }
+    for raster in massRasters.values():
+        raster[0, :] = np.nan
+    cfg = configparser.ConfigParser()
+    cfg["AIMECSETUP"] = {
+        "runoutResType": "ppr",
+        "thresholdValue": "1",
+        "minValueField": "1.e-6",
+        "massCrossType": massCrossType,
+    }
+    resAnalysisDF = pd.DataFrame({"simName": ["simTest"]}, index=["hashA"])
+    resAnalysisDF = aT.analyzeMassChange("hashA", rasterTransfo, massRasters, resAnalysisDF)
+    netMass = massRasters["massDetCum"] + massRasters["massStopCum"] - massRasters["massEntCum"]
+
+    plotPath = oA.plotMassAlongThalweg(
+        cfg["AIMECSETUP"],
+        {"projectName": "avaTest", "pathResult": tmp_path},
+        rasterTransfo,
+        netMass,
+        runout,
+        contourDict,
+        resAnalysisDF.loc["hashA"],
+    )
+
+    assert plotPath == tmp_path / "avaTest_simTest_massAlongThalweg.png"
+    assert plotPath.is_file()
+
+
+@pytest.mark.parametrize("massCrossType", ["Mean", "Max"])
+def test_plotFlowMassAlongThalweg(tmp_path, massCrossType):
+    """plot of the peak flowing mass along the thalweg is saved"""
+    sGrid, lGrid, runout, rasterTransfo, contourDict = _thalwegTestSetup()
+    pft = np.where(sGrid < 60.0, 1.0, 2.0) * (np.abs(lGrid) <= 10.0)
+    pft[0, :] = np.nan
+    cfg = configparser.ConfigParser()
+    cfg["AIMECSETUP"] = {
+        "runoutResType": "ppr",
+        "thresholdValue": "1",
+        "minValueField": "1.e-6",
+        "massCrossType": massCrossType,
+    }
+    resAnalysisDF = pd.DataFrame({"simName": ["simTest"]}, index=["hashA"])
+    resAnalysisDF = aT.analyzeFlowMass("hashA", rasterTransfo, pft, 200.0, resAnalysisDF)
+
+    plotPath = oA.plotFlowMassAlongThalweg(
+        cfg["AIMECSETUP"],
+        {"projectName": "avaTest", "pathResult": tmp_path},
+        rasterTransfo,
+        pft * 200.0,
+        runout,
+        contourDict,
+        resAnalysisDF.loc["hashA"],
+    )
+
+    assert plotPath == tmp_path / "avaTest_simTest_flowMassAlongThalweg.png"
+    assert plotPath.is_file()

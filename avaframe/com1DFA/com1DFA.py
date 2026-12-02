@@ -1804,7 +1804,6 @@ def initializeFields(cfg, dem, particles, releaseLine):
     fields["Vx"] = np.zeros((nrows, ncols))  # velocity in x direction [m/s]
     fields["Vy"] = np.zeros((nrows, ncols))  # velocity in y direction [m/s]
     fields["Vz"] = np.zeros((nrows, ncols))  # velocity in z direction [m/s]
-    fields["dmDet"] = np.zeros((nrows, ncols))  # flowing mass change due to detrainment [kg]
     fields["mStop"] = np.zeros((nrows, ncols))  # mass stopped in this time step [kg] (<= 0)
     fields["mDet"] = np.zeros((nrows, ncols))  # mass detrained in this time step [kg] (<= 0)
     fields["FTStop"] = np.zeros((nrows, ncols))  # flow thickness that is stopped [m]
@@ -1814,6 +1813,10 @@ def initializeFields(cfg, dem, particles, releaseLine):
     fields["sfcChangeCum"] = np.zeros((nrows, ncols))  # total depth that changed the surface [m]
     fields["demAdapted"] = np.zeros((nrows, ncols))  # adapted topography [m]
     fields["timeInfo"] = np.zeros((nrows, ncols))  # first time
+    # cumulated entrained, detrained and stopped mass [kg] (>= 0)
+    fields["massEntCum"] = np.zeros((nrows, ncols))
+    fields["massDetCum"] = np.zeros((nrows, ncols))
+    fields["massStopCum"] = np.zeros((nrows, ncols))
     # for optional fields, initialize with dummys (minimum size array). The cython functions then need something
     # even if it is empty to run properly
     if ("TA" in resTypes) or ("pta" in resTypes):
@@ -2472,7 +2475,7 @@ def DFAIterate(cfg, particles, fields, dem, inputSimLines, outDir, cuSimName, si
         "entrained mass": np.sum(massEntrained),
         "detrained mass": np.sum(massDetrained),
         # volume of the entrained mass at rhoEnt; if entrainableDeposition is True, entrained
-        # deposits (density rho) are included, so this volume is only an approximation - use the mass
+        # deposits (density rho) are included, so this volume is only an approximation - the mass is exact
         "entrained volume": (np.sum(massEntrained) / cfgGen.getfloat("rhoEnt")),
         "pfvTimeMax": pfvTimeMax,
         "massInitialized": massInitialized,
@@ -2819,7 +2822,14 @@ def computeEulerTimeStep(
     startTime = time.time()
     # loop version of the compute force
     log.debug("Compute Force C")
+    # computeForceC removes the entrained mass from the entrainable mass per m² (in place)
+    entrMassBefore = fields["entrMassRaster"].copy()
+
     particles, force, fields = DFAfunC.computeForceC(cfg, particles, fields, dem, frictType, entrType, resistanceType)
+
+    massEnt = np.maximum(entrMassBefore - fields["entrMassRaster"], 0.0) * dem["areaRaster"]
+    fields["massEntCum"] = fields["massEntCum"] + massEnt
+
     tCPUForce = time.time() - startTime
     tCPU["timeForce"] = tCPU["timeForce"] + tCPUForce
     # compute lateral force (SPH component of the calculation)
@@ -2859,11 +2869,7 @@ def computeEulerTimeStep(
         # ToDo: we could skip the update field and directly do the split merge. This means we would use the old h
         startTime = time.time()
         log.debug("update Fields C")
-        # dmDet is summed up over time in updateFieldsC (in place); updateFieldsC is called again at the
-        # end of the time step, hence the detrained mass would be counted twice
-        dmDetCum = fields["dmDet"].copy()
         particles, fields = DFAfunC.updateFieldsC(cfg, particles, dem, fields)
-        fields["dmDet"] = dmDetCum
         tcpuField = time.time() - startTime
         tCPU["timeField"] = tCPU["timeField"] + tcpuField
         # Then split merge particles
@@ -2890,6 +2896,9 @@ def computeEulerTimeStep(
     if fields["computeTA"]:
         particles = DFAfunC.computeTrajectoryAngleC(particles, zPartArray0)
     particles, fields = DFAfunC.updateFieldsC(cfg, particles, dem, fields)
+    # mass detrained and stopped in this time step (mDet, mStop <= 0: change of the flowing mass)
+    fields["massDetCum"] = fields["massDetCum"] - fields["mDet"]
+    fields["massStopCum"] = fields["massStopCum"] - fields["mStop"]
 
     # update field that indicates when cell was first affected by mass
     fields = com1DFATools.updateTimeField(fields, particles["t"])
@@ -3249,10 +3258,13 @@ def exportFields(
         resTypes = resTypesForced
     for resType in resTypes:
         if resType == "FTDet":
-            dmDet = fields["dmDet"]
-            resField = dmDet / (cfg["GENERAL"].getfloat("rho") * dem["areaRaster"])
+            # cumulated detrained thickness (<= 0, change of the flow thickness), 0.0 - x avoids -0.0
+            resField = -fields["massDetCum"] / (cfg["GENERAL"].getfloat("rho") * dem["areaRaster"])
         elif TSave == "final" and resType == "sfcChange":
             resField = fields["sfcChangeCum"]
+        elif resType in ["massEntCum", "massDetCum", "massStopCum"]:
+            # cumulated mass [kg] to mass per area [kg/m²]
+            resField = fields[resType] / dem["areaRaster"]
         else:
             resField = fields[resType]
         if resType == "ppr":
@@ -4086,8 +4098,7 @@ def adaptDEM(dem, fields, cfg):
         ZDEMadapt += depthDet
         sfcChange += depthDet
     if cfg.getboolean("adaptSfcEntrainment"):
-        # entrained mass per m² since the last call, taken from the same nodes as in computeForceC
-        # (FTEnt is not used: it is computed at the end-of-step position with different weights)
+        # entrained mass per m² since the last call
         entrMassRemoved = np.maximum(entrMassPrev - entrMassNow, 0.0)
         # mass per m² to thickness (rhoEnt) and thickness to depth
         depthEnt = -entrMassRemoved / cfg.getfloat("rhoEnt") / NzNormed

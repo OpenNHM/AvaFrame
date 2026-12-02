@@ -149,13 +149,15 @@ def checkResType(fullCfg, section, key, value):
             "P",
             "TA",
             "particles",
-            "dmDet",
             "FTDet",
             "sfcChange",
             "sfcChangeCum",
             "demAdapted",
             "timeInfo",
             "entrDepth",
+            "massEntCum",
+            "massDetCum",
+            "massStopCum",
         ]
         message = "The parameter % s is not a valid resType. It will not be saved"
         newResType = []

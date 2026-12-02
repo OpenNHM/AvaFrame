@@ -241,62 +241,26 @@ Adaptive surface
 When the flowing mass changes (due to detrainment, entrainment and/or stopping = velocity is zero),
 the surface topography can be adapted (if ``adaptSfcDetrainment = 1``, ``adaptSfcEntrainment = 1`` and/or
 ``adaptSfcStopped = 1``, respectively). The surface is adapted at the end of every time step :math:`\Delta t`,
-using the mass that was exchanged between the particles and the snow cover during this time step.
+using the mass each particle :math:`k` exchanged with the snow cover during this time step:
 
-Each particle is a control volume as described in :ref:`theoryCom1DFA:Thickness averaged equations`, with the
-basal area :math:`A_b`, the flow thickness :math:`\overline{h}`, the velocity :math:`\overline{\mathbf{u}}` and the
-mass :math:`\rho_0\,A_b\,\overline{h}`. First, the mass each particle exchanges with the snow cover during the
-time step is computed (entrained, detrained and stopped mass). This mass is then distributed to the cell centers
-of the raster, where the surface is stored (surface update).
+  * :math:`\Delta M_{\text{ent},k}`: the entrained mass, see :ref:`theoryCom1DFA:Entrainment`
+  * :math:`\Delta M_{\text{det},k}`: the detrained mass, see
+    :ref:`theoryCom1DFA:Detrainment`
+  * :math:`\Delta M_{\text{stop},k}`: the whole mass of the particle (including the mass entrained in this time step)
+    if it stops, i.e. if its velocity at the end of the time step is zero (or smaller than ``velMagMin`` for the
+    implicit method, see :ref:`DFAnumerics:Adding friction forces`). A stopped particle is not moved in this time
+    step.
 
-**Entrained mass**: integrating :eq:`ploughing` and :eq:`erosion` over the time step gives the mass a particle
-entrains:
-
-.. math::
-   \Delta M_{\text{ent}} =
-   \left\{\begin{aligned}
-   &\Delta t\,\oint\limits_{\partial V(t)} \dot{q}^{\text{plo}}\,\mathrm{d}A
-   = \rho_{\text{ent}}\,w_f\,h_{\text{ent}}\,\left\Vert \overline{\mathbf{u}}\right\Vert\,\Delta t
-   \quad &\mbox{for plowing}\\
-   &\Delta t\,\oint\limits_{\partial V(t)} \dot{q}^{\text{ero}}\,\mathrm{d}A
-   = A_b\,\frac{\tau^{(b)}}{e_b}\,\left\Vert \overline{\mathbf{u}}\right\Vert\,\Delta t
-   \quad &\mbox{for erosion}
-   \end{aligned}
-   \right.
-   :label: adaptive-surface-entrained-mass
-
-with the front width :math:`w_f = \sqrt{A_b}`.
-
-**Detrained mass**: integrating :eq:`mass-balance-detrainment` over the time step gives the mass a particle
-detrains (at most the mass of the particle):
-
-.. math::
-   \Delta M_{\text{det}} = \Delta t\,\oint\limits_{\partial V(t)} \dot{q}^{\text{det}}\,\mathrm{d}A
-   = - K\,\frac{A_b}{\left\Vert \overline{\mathbf{u}}\right\Vert}\,\Delta t
-   :label: adaptive-surface-detrained-mass
-
-**Stopped mass**: a particle stops if its velocity at the end of the time step is zero,
-:math:`\left\Vert \overline{\mathbf{u}}\right\Vert = 0` (or smaller than ``velMagMin`` for the implicit method, see
-:ref:`DFAnumerics:Adding friction forces`). It is not moved in this time step and its whole mass (including the mass
-entrained in this time step) stops:
-
-.. math::
-   \Delta M_{\text{stop}} = - \rho_0\,A_b\,\overline{h}
-   :label: adaptive-surface-stopped-mass
-
-As :math:`q^{\text{det}}` in :eq:`mass-balance1`, :math:`\Delta M_{\text{det}}` and :math:`\Delta M_{\text{stop}}`
+As :math:`q^{\text{det}}` in :eq:`mass-balance1`, :math:`\Delta M_{\text{det},k}` and :math:`\Delta M_{\text{stop},k}`
 are negative (mass lost by the flow).
 
 **Surface update**: the surface is stored at the cell centers :math:`i` of the raster. For each cell center,
 :math:`z_i(t)` is the surface elevation at time :math:`t`, :math:`A_i` the :ref:`DFAnumerics:Cell area`,
 :math:`n_{z,i}` the vertical component of the :ref:`DFAnumerics:Cell normals` and :math:`q^{\text{ent}}_i(t)` the
 entrainable mass per unit area (:math:`q^{\text{ent}} = \rho_{\text{ent}}\,h_{\text{ent}}`, see
-:eq:`entrainmentForce`). Since the contributions of all particles are summed up, the particle quantities get the
-particle index :math:`k`: :math:`\Delta M_{\text{ent},k}`, :math:`\Delta M_{\text{det},k}` and
-:math:`\Delta M_{\text{stop},k}` are the masses of particle :math:`k` from :eq:`adaptive-surface-entrained-mass`,
-:eq:`adaptive-surface-detrained-mass` and :eq:`adaptive-surface-stopped-mass`, and :math:`w_{k,i}` is the bilinear
-weight of particle :math:`k` for cell center :math:`i` (see :ref:`DFAnumerics:Mesh to particle`). :math:`w_{k,i}`
-is zero except for the four cell centers around the particle, and :math:`\sum_i w_{k,i} = 1`.
+:eq:`entrainmentForce`). :math:`w_{k,i}` is the bilinear weight of particle :math:`k` for cell center :math:`i` (see
+:ref:`DFAnumerics:Mesh to particle`), it is zero except for the four cell centers around the particle, and
+:math:`\sum_i w_{k,i} = 1`.
 
 The detrained and stopped mass is added to the four cell centers around the particle
 (:ref:`DFAnumerics:Particles to mesh`), at the particle location at the end of the time step (detrained mass) or
@@ -311,7 +275,8 @@ where the particle stopped (stopped mass). Divided by the flow density :math:`\r
    \Delta z^{\text{stop}}_i = - \frac{1}{\rho_0\,A_i\,n_{z,i}}\,\sum_{k \in S} w_{k,i}\,\Delta M_{\text{stop},k}
    :label: adaptive-surface-stopped-depth
 
-where the first sum runs over all particles and :math:`S` is the set of particles that stop during the time step.
+where the sum in :eq:`adaptive-surface-detrained-depth` runs over all particles and :math:`S` is the set of
+particles that stop during the time step.
 
 The entrained mass :math:`\Delta M_{\text{ent},k}` is taken from the cell centers around particle :math:`k`, with
 the share :math:`s_{k,i}` taken from cell center :math:`i` (:math:`\sum_i s_{k,i} = 1`):
@@ -324,18 +289,13 @@ the share :math:`s_{k,i}` taken from cell center :math:`i` (:math:`\sum_i s_{k,i
     the mass is taken from these cell centers in proportion to :math:`w_{k,i}\,q^{\text{ent}}_i(t)\,A_i`, so a
     cell center without entrainable mass does not contribute.
 
-The mass is removed after all particles were computed, so all particles see the entrainable mass
-:math:`q^{\text{ent}}_i(t)` at the beginning of the time step. The entrainable mass per unit area removed from cell
-center :math:`i` can not be larger than the available mass :math:`q^{\text{ent}}_i(t)`:
-
-.. math::
-   \Delta q^{\text{ent}}_i = \min\left(q^{\text{ent}}_i(t),\,\frac{1}{A_i}\,\sum_{k} s_{k,i}\,\Delta M_{\text{ent},k}\right)
-   :label: adaptive-surface-removed-mass
-
-Divided by the entrainment density :math:`\rho_{\text{ent}}` and by :math:`n_{z,i}`, it gives a vertical depth:
+Divided by the cell area :math:`A_i`, the entrained mass gives the entrainable mass per unit area
+:math:`\Delta q^{\text{ent}}_i` removed from cell center :math:`i`, and divided by the entrainment density
+:math:`\rho_{\text{ent}}` and by :math:`n_{z,i}` a vertical depth:
 
 .. math::
    \Delta z^{\text{ent}}_i = \frac{\Delta q^{\text{ent}}_i}{\rho_{\text{ent}}\,n_{z,i}}
+   = \frac{1}{\rho_{\text{ent}}\,A_i\,n_{z,i}}\,\sum_{k} s_{k,i}\,\Delta M_{\text{ent},k}
    :label: adaptive-surface-entrained-depth
 
 :math:`\Delta z^{\text{det}}_i`, :math:`\Delta z^{\text{stop}}_i` and :math:`\Delta z^{\text{ent}}_i` are
@@ -344,18 +304,16 @@ are written with the argument :math:`(t)`. Each term is only taken into account 
 option is set. The adapted surface reads:
 
 .. math::
-   z_i(t+\Delta t) = z_i(t) + \Delta z^{\text{det}}_i(t) + \Delta z^{\text{stop}}_i(t) - \Delta z^{\text{ent}}_i(t)
+   z_i(t) = z_i(t-\Delta t) + \Delta z^{\text{det}}_i(t) + \Delta z^{\text{stop}}_i(t) - \Delta z^{\text{ent}}_i(t)
    :label: adaptive-surface-t1
 
 or, summed over all time steps :math:`t' = 0, \Delta t, \dots, t-\Delta t` since the start of the simulation:
 
 .. math::
-   z_i(t) = z_i(t=0) + \sum_{t'=0}^{t-\Delta t}\left(\Delta z^{\text{det}}_i(t') + \Delta z^{\text{stop}}_i(t')
+   z_i(t) = z_i(t=0) + \sum_{t'=0}^{t}\left(\Delta z^{\text{det}}_i(t') + \Delta z^{\text{stop}}_i(t')
    - \Delta z^{\text{ent}}_i(t')\right)
    :label: adaptive-surface-t
 
-The entrainable mass per unit area is updated with :math:`q^{\text{ent}}_i(t+\Delta t) = q^{\text{ent}}_i(t) -
-\Delta q^{\text{ent}}_i`.
 
 The :ref:`DFAnumerics:Cell normals` and :ref:`DFAnumerics:Cell area` are only recomputed if the surface
 changed more than ``thresholdAdaptSfc`` in at least one cell since they were computed the last time. The
@@ -370,7 +328,7 @@ the entrainable mass of the cell, so mass and depth of the erodable layer stay c
 become negative. The fraction of the entrainable mass that is removed during the time step reads:
 
 .. math::
-   f_i = \frac{\Delta q^{\text{ent}}_i}{q^{\text{ent}}_i(t)} \quad (f_i = 0 \;\mbox{if}\; q^{\text{ent}}_i(t) = 0)
+   f_i(t) = \frac{\Delta q(t)^{\text{ent}}_i}{q^{\text{ent}}_i(t)} \quad (f_i = 0 \;\mbox{if}\; q^{\text{ent}}_i(t) = 0)
    :label: adaptive-surface-fraction
 
 The eroded depth is then (instead of :eq:`adaptive-surface-entrained-depth`):
@@ -382,19 +340,19 @@ The eroded depth is then (instead of :eq:`adaptive-surface-entrained-depth`):
 The erodable depth and the surface are updated with:
 
 .. math::
-   d^{\text{ent}}_i(t+\Delta t) = d^{\text{ent}}_i(t) + \Delta z^{\text{det}}_i + \Delta z^{\text{stop}}_i
-   - \Delta z^{\text{ent}}_i
+   d^{\text{ent}}_i(t) = d^{\text{ent}}_i(t-\Delta t) + \Delta z^{\text{det}}_i(t) + \Delta z^{\text{stop}}_i(t)
+   - \Delta z^{\text{ent}}_i(t)
    :label: adaptive-surface-erodable-depth
 
 .. math::
-   z_i(t+\Delta t) = z^{\text{ne}}_i + d^{\text{ent}}_i(t+\Delta t)
+   z_i(t) = z^{\text{ne}}_i + d^{\text{ent}}_i(t)
    :label: adaptive-surface-entrainable-deposition
 
 The stopped and detrained mass becomes entrainable:
 
 .. math::
-   q^{\text{ent}}_i(t+\Delta t) = q^{\text{ent}}_i(t) - \Delta q^{\text{ent}}_i
-   + \rho_0\,n_{z,i}\,\left(\Delta z^{\text{det}}_i + \Delta z^{\text{stop}}_i\right)
+   q^{\text{ent}}_i(t) = q^{\text{ent}}_i(t-\Delta t) - \Delta q^{\text{ent}}_i(t)
+   + \rho_0\,n_{z,i}\,\left(\Delta z^{\text{det}}_i(t) + \Delta z^{\text{stop}}_i(t)\right)
    :label: adaptive-surface-entrainable-mass
 
 If the surface is adapted due to stopped particles (velocity = 0 and ``adaptSfcStopped = 1``), the stopped particles

@@ -459,7 +459,8 @@ def computeForceC(cfg, particles, fields, dem, int frictType, int entrType, int 
         dM[k] = dm
         areaEntrArray[k] = areaEntrPart
         # share of the entrained mass taken from each node: in proportion to w_i * mass_i (a node without
-        # entrainable mass does not contribute), or completely from the nearest node
+        # entrainable mass does not contribute),
+        # or completely from the nearest node (entrained mass is only in node i=0)
         for i in range(4):
           entShare[k, i] = entShare[k, i] / entrMassAvail
           if entShare[k, i] > 0.0:
@@ -1483,7 +1484,6 @@ def updateFieldsC(cfg, particles, dem, fields):
   cdef double[:, :] PFT = fields['pft']
   cdef double[:, :] PTA = fields['pta']
   cdef double[:, :] PKE = fields['pke']
-  cdef double[:, :] DMDet = fields['dmDet']
   # initialize outputs
   cdef double[:, :] MassBilinear = np.zeros((nrows, ncols))
   cdef double[:, :] MassDetBilinear = np.zeros((nrows, ncols))
@@ -1572,8 +1572,6 @@ def updateFieldsC(cfg, particles, dem, fields):
     for j in range(nrows):
       m = MassBilinear[j, i]
 
-      DMDet[j, i] = DMDet[j, i] + MassDetBilinear[j, i]
-
       if m > 0:
         # TODO: here we devide by the area of the vertex, would it not make
         # more sense to devide by the area of the cell in the previous loop?
@@ -1614,7 +1612,6 @@ def updateFieldsC(cfg, particles, dem, fields):
   fields['FT'] = np.asarray(FTBilinear).copy()
   fields['pfv'] = np.asarray(PFV).copy()
   fields['pft'] = np.asarray(PFT).copy()
-  fields['dmDet'] = np.asarray(DMDet).copy()
   fields['FTStop'] = np.asarray(FTStopBilinear).copy()
   fields['FTDet'] = np.asarray(FTDetBilinear).copy()
   fields['FTEnt'] = np.asarray(FTEntBilinear).copy()

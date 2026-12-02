@@ -53,12 +53,6 @@ def discreteColorsFromDivergingCmap(cmap, levels, center=0.0):
     """
     get discrete colors from a diverging colormap
 
-    One color per level, the level being the lower bound of the class (as used in makeColorMap). Classes below
-    center get colors of the lower half of the colormap, the other classes colors of the upper half. The color
-    of the center of the colormap (white for most diverging colormaps) is not used, so that the classes next
-    to center can be distinguished from no data. The lightest colors on both sides have the same distance
-    to the center of the colormap.
-
     Parameters
     ----------
     cmap: matplotlib colormap
@@ -262,6 +256,20 @@ cmapSfcChange = copy.copy(cmapCrameri.vik.reversed())
 colorsSfcCCum = discreteColorsFromDivergingCmap(cmapSfcChange, levSfcCCum)
 colorsSfcC = discreteColorsFromDivergingCmap(cmapSfcChange, levSfcC)
 
+# mass per area: entrained, deposited (detrained, stopped) and flowing mass and the net mass change
+levMass = list(fU.splitIniValueToArraySteps(cfgPlotUtils["massColorLevels"]))
+levMassChange = list(fU.splitIniValueToArraySteps(cfgPlotUtils["massChangeColorLevels"]))
+cmapMassEnt = copy.copy(cmapCrameri.bilbao)
+cmapMassDep = copy.copy(cmapCrameri.devon.reversed())
+# skip the lightest colors, values below the lowest level are white
+colorsMassEnt = [mplCol.to_hex(c) for c in cmapMassEnt(np.linspace(0.15, 1.0, len(levMass)))]
+colorsMassDep = [mplCol.to_hex(c) for c in cmapMassDep(np.linspace(0.15, 1.0, len(levMass)))]
+colorsFlowMass = [mplCol.to_hex(c) for c in cmapT(np.linspace(0.15, 1.0, len(levMass)))]
+# net change of the flowing mass (> 0 net entrainment, < 0 net deposition): opposite sign of the surface
+# change, so entrainment and deposition have the colors of erosion and deposition in the surface change plots
+cmapMassChange = copy.copy(cmapCrameri.vik)
+colorsMassChange = discreteColorsFromDivergingCmap(cmapMassChange, levMassChange)
+
 levEntrDepth = list(fU.splitIniValueToArraySteps(cfgPlotUtils["entrDepthLevels"]))
 colorsEntrDepth = [
     "#fefeb2",
@@ -332,6 +340,19 @@ cmapSfcChangeCum = {
 
 cmapEntrDepth = {"cmap": cmapEntrDepth, "colors": colorsEntrDepth, "levels": levEntrDepth}
 
+cmapMassEntCum = {"cmap": cmapMassEnt, "colors": colorsMassEnt, "levels": levMass}
+
+cmapMassDepCum = {"cmap": cmapMassDep, "colors": colorsMassDep, "levels": levMass}
+
+cmapFlowMass = {"cmap": cmapT, "colors": colorsFlowMass, "levels": levMass}
+
+cmapMassChangeCum = {
+    "cmap": cmapMassChange,
+    "colors": colorsMassChange,
+    "levels": levMassChange,
+    "diverging": True,
+}
+
 cmapTime = {"cmap": cmaptimeInfo, "colors": colorstimInfo, "levels": levtimeInfo}
 
 # for zdelta
@@ -341,8 +362,6 @@ try:
     cmapZdelta = {"cmap": copy.copy(cmapCrameri.lipari), "colors": [], "levels": []}
 except AttributeError:
     cmapZdelta = {"cmap": copy.copy(cmapCrameri.lapaz), "colors": [], "levels": []}
-
-cmapDmDet = copy.copy(cmapCrameri.lapaz.reversed())
 
 colorMaps = {
     "ppr": cmapPres,
@@ -363,12 +382,16 @@ colorMaps = {
     "pke": cmapEnergy,
     "zdelta": cmapZdelta,
     "FTDet": cmapThickness,
-    "dmDet": cmapDmDet,
     "demAdapted": cmapGreys,
     "sfcChange": cmapSfcChange,
     "sfcChangeCum": cmapSfcChangeCum,
     "entrDepth": cmapEntrDepth,
     "timeInfo": cmapTime,
+    "massEntCum": cmapMassEntCum,
+    "massDetCum": cmapMassDepCum,
+    "massStopCum": cmapMassDepCum,
+    "massChangeCum": cmapMassChangeCum,
+    "flowMass": cmapFlowMass,
 }
 
 cmapDEM = cmapGreys
@@ -491,7 +514,9 @@ def makeColorMap(colormapDict, levMin, levMax, continuous=False):
             colors = colormapDict["colors"]
             colorsNew = colors[:indEnd]
             colorsNew.append(colors[indEnd - 1])
-            cmap = mplCol.ListedColormap(colorsNew).with_extremes(bad="w", under="w")
+            # values below the lowest level are not shown, for diverging colormaps they get the lowest color
+            underColor = colorsNew[0] if colormapDict.get("diverging", False) else "w"
+            cmap = mplCol.ListedColormap(colorsNew).with_extremes(bad="w", under=underColor)
         # check if a cmap is provided
         elif "cmap" in colormapDict.keys():
             cmap = colormapDict["cmap"]
