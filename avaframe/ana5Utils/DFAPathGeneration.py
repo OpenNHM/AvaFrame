@@ -112,7 +112,7 @@ def generatePathAndSplitpoint(avalancheDir, cfgDFAPath, cfgMain, runDFAModule):
             dem,
             addVelocityInfo=cfgDFAPath["PATH"].getboolean("addVelocityInfo"),
         )
-        kResample = cfgDFAPath.getint("kResample")
+        kResample = cfgDFAPath["PATH"].getint("kResample")
         avaProfileMass, _ = gT.prepareLine(dem, avaProfileMass, distance=resampleDistance, Point=None, k=kResample)
         avaProfileMass["indStartMassAverage"] = 1
         avaProfileMass["indEndMassAverage"] = np.size(avaProfileMass["x"])
