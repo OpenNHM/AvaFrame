@@ -336,10 +336,11 @@ The result types that can be chosen to be exported are (all correspond to fields
 * FM - flow mass
 * Vx, Vy, Vz - velocity x-, y- and z-component
 * TA - travel angle
-* dmDet - detrained mass
-* FTDet - thickness of detrained mass computed based on dmDet / (rho * area of cell)
+* FTDet - accumulated thickness of detrained mass (up to the respective timestep)
 * sfcChange - change in surface elevation due to detrainment, stopping and entrainment (output files at a specific timestep represent the changed depth occurred during that timestep, the peakFile contains the total change over the entire simulation.)
 * sfcChangeCum - accumulated change in surface elevation due to detrainment, stopping and entrainment (up to the respective timestep)
+* massEntCum, massDetCum, massStopCum - accumulated entrained, detrained and stopped mass per area (kg/m², up to the
+  respective timestep).
 * demAdapted - adapted DEM considering stopping/ detrainment/ entrainment
 * timeInfo - time step at which a cell was first affected by flow
 * particles (:ref:`com1DFAAlgorithm:Particle properties`)

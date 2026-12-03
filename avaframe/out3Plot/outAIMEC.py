@@ -18,7 +18,6 @@ from matplotlib.cm import ScalarMappable
 from mpl_toolkits.axes_grid1.anchored_artists import AnchoredSizeBar
 import matplotlib.gridspec as gridspec
 from mpl_toolkits.axes_grid1 import make_axes_locatable
-from matplotlib.cm import ScalarMappable
 from matplotlib.colors import Normalize
 import pathlib
 
@@ -106,9 +105,17 @@ def visuTransfo(rasterTransfo, inputData, cfgSetup, pathDict):
     gs = gridspec.GridSpec(1, 3)
     ax1 = fig.add_subplot(gs[0, 0])
 
-    ref0, im = pU.NonUnifIm(ax1, x, y, maskedArray, 'x (m)', 'y (m)',
-                            extent=[x.min(), x.max(), y.min(), y.max()],
-                            cmap=cmap, norm=norm)
+    ref0, im = pU.NonUnifIm(
+        ax1,
+        x,
+        y,
+        maskedArray,
+        "x (m)",
+        "y (m)",
+        extent=[x.min(), x.max(), y.min(), y.max()],
+        cmap=cmap,
+        norm=norm,
+    )
     plt.plot(xx, yy, 'r*', markersize=8, label=labelRunout, zorder=10)
     plt.plot(xPath, yPath, 'k--', label='flow path')
     plt.plot(DBXl, DBYl, 'k-', label='domain')
@@ -126,9 +133,17 @@ def visuTransfo(rasterTransfo, inputData, cfgSetup, pathDict):
 
     maskedArraySLTransposed = np.transpose(maskedArraySL)
 
-    ref0, im = pU.NonUnifIm(ax2, s, l, maskedArraySLTransposed, '$S_{XY}$ (thalweg) (m)', '$L_{XY}$ (thalweg) (m)',
-                            extent=[s.min(), s.max(), l.min(), l.max()],
-                            cmap=cmap, norm=norm)
+    ref0, im = pU.NonUnifIm(
+        ax2,
+        s,
+        l,
+        maskedArraySLTransposed,
+        "$S_{XY}$ (thalweg) (m)",
+        "$L_{XY}$ (thalweg) (m)",
+        extent=[s.min(), s.max(), l.min(), l.max()],
+        cmap=cmap,
+        norm=norm,
+    )
     ax2.axvline(x=s[indStartOfRunout], color='k', linestyle='--',
                 label=labelRunout)
 
@@ -644,9 +659,17 @@ def visuSimple(cfgSetup, rasterTransfo, resAnalysisDF, newRasters, pathDict):
                                                     pU.cfgPlotUtils['unit' + runoutResType]))
 
         ax.axvline(x=s[indStartOfRunout], color='k', linestyle='--', label=rasterTransfo['labelRunout'])
-        ref3, im = pU.NonUnifIm(ax, s, l, maskedArrayTranspose, '$S_{XY}$ (thalweg) (m)', '$L_{XY}$ (thalweg) (m)',
-                                extent=[s.min(), s.max(), l.min(), l.max()],
-                                cmap=cmap, norm=norm)
+        ref3, im = pU.NonUnifIm(
+            ax,
+            s,
+            l,
+            maskedArrayTranspose,
+            "$S_{XY}$ (thalweg) (m)",
+            "$L_{XY}$ (thalweg) (m)",
+            extent=[s.min(), s.max(), l.min(), l.max()],
+            cmap=cmap,
+            norm=norm,
+        )
 
         ax.set_title(title)
         ax.legend(loc=4)
@@ -1655,6 +1678,379 @@ def plotVelThAlongThalweg(pathDict, rasterTransfo, pftCrossMax, pfvCrossMax, cfg
     pU.saveAndOrPlot(pathDict, outFileName, fig)
 
 
+def plotSfcChangeAlongThalweg(
+    cfgSetup, pathDict, rasterTransfo, sfcRasterSL, runoutRasterSL, contourDict, resAnalysisRow, sfcResType
+):
+    """plot the cumulated surface change due to erosion (< 0) and deposition (> 0) along the thalweg
+
+    top panel: surface change in the thalweg-following (s, l) domain (colormap as for the peak field plots) with
+    the outline of the runoutResType field (thresholdValue) and the thalweg (l = 0)
+    bottom panel: mean (area weighted) or largest (sfcChangeCrossType) erosion, deposition and total (net) change
+    in each cross section along the thalweg
+
+    Parameters
+    -----------
+    cfgSetup: configparser section
+        AIMECSETUP section, used: runoutResType, thresholdValue, minValueField, sfcChangeCrossType (Max or Mean)
+    pathDict: dict
+        info on avalancheDir, used: projectName, pathResult, displayRunoutResType (optional)
+    rasterTransfo: dict
+        info on domain transformation, used: s, l, cellSizeSL, indStartOfRunout, labelRunout
+    sfcRasterSL: 2D numpy array
+        surface change raster transformed into the (s, l) coordinate system (rows along s)
+    runoutRasterSL: 2D numpy array
+        runoutResType raster of the same simulation transformed into the (s, l) coordinate system
+    contourDict: dict
+        contour lines of the runoutResType field for thresholdValue in the (s, l) coordinate system, one key per
+        simName (see fetchContourLines)
+    resAnalysisRow: pandas Series
+        aimec results of the simulation, used: simName, sfcResType + CrossMin, CrossMax, CrossMeanErosion,
+        CrossMeanDeposition, CrossMeanTotal, CrossMaxTotal (see aimecTools.analyzeSfcChange)
+    sfcResType: str
+        result type of the surface change (sfcChangeCum or sfcChange)
+
+    Returns
+    --------
+    plotPath: pathlib path
+        path to the saved plot (None if plots are not saved)
+    """
+    unit = pU.cfgPlotUtils["unit" + sfcResType]
+
+    # erosion (<= 0), deposition (>= 0) and total (net) change in each cross section: max or mean
+    if cfgSetup["sfcChangeCrossType"].lower() == "max":
+        sfcErosion = np.minimum(np.asarray(resAnalysisRow[sfcResType + "CrossMin"], dtype=float), 0.0)
+        sfcDeposition = np.maximum(np.asarray(resAnalysisRow[sfcResType + "CrossMax"], dtype=float), 0.0)
+        sfcTotal = np.asarray(resAnalysisRow[sfcResType + "CrossMaxTotal"], dtype=float)
+        minSfc = min(resAnalysisRow["min" + sfcResType + "CrossMin"], 0.0)
+        maxSfc = max(resAnalysisRow["max" + sfcResType + "CrossMax"], 0.0)
+        labelErosion = "largest erosion in cross section (min %.2f %s)" % (minSfc, unit)
+        labelDeposition = "largest deposition in cross section (max %.2f %s)" % (maxSfc, unit)
+        labelTotal = "largest total change in cross section (erosion or deposition)"
+    else:
+        sfcErosion = np.asarray(resAnalysisRow[sfcResType + "CrossMeanErosion"], dtype=float)
+        sfcDeposition = np.asarray(resAnalysisRow[sfcResType + "CrossMeanDeposition"], dtype=float)
+        sfcTotal = np.asarray(resAnalysisRow[sfcResType + "CrossMeanTotal"], dtype=float)
+        labelErosion = "mean erosion in cross section"
+        labelDeposition = "mean deposition in cross section"
+        labelTotal = "mean total (net) change in cross section"
+
+    # the total change coincides with erosion or deposition where only one of them occurs (mean) or with the
+    # larger one (max): erosion and deposition are drawn wider and transparent below the total
+    cmapSfc = pU.colorMaps[sfcResType]["cmap"]
+    lines = [
+        (sfcErosion, dict(color=cmapSfc(0.1), linewidth=2.5, alpha=0.4, label=labelErosion)),
+        (sfcDeposition, dict(color=cmapSfc(0.9), linewidth=2.5, alpha=0.4, label=labelDeposition)),
+        (sfcTotal, dict(color="k", linewidth=1.0, label=labelTotal)),
+    ]
+    simName = resAnalysisRow["simName"]
+    plotPath = plotFieldAlongThalweg(
+        cfgSetup,
+        pathDict,
+        rasterTransfo,
+        sfcRasterSL,
+        sfcResType,
+        runoutRasterSL,
+        contourDict,
+        simName,
+        lines,
+        title="%s: erosion (< 0) and deposition (> 0)" % sfcResType,
+        colorBarTitle="surface change",
+        yLabel="surface change (%s)" % unit,
+        outFileName=pathDict["projectName"] + ("_%s_%sAlongThalweg" % (simName, sfcResType)),
+    )
+
+    return plotPath
+
+
+def plotMassAlongThalweg(
+    cfgSetup, pathDict, rasterTransfo, netMassRasterSL, runoutRasterSL, contourDict, resAnalysisRow
+):
+    """plot the cumulated entrained, detrained and stopped mass along the thalweg
+
+    The masses are shown as the change of the flowing mass: entrained mass > 0, detrained and stopped
+    mass < 0.
+    top panel: net change of the flowing mass per area (entrained - detrained - stopped: > 0 net entrainment,
+    < 0 net deposition) in the thalweg-following (s, l) domain with the outline of the runoutResType field
+    (thresholdValue) and the thalweg (l = 0)
+    bottom panel: entrained (> 0), detrained (< 0), stopped (< 0) and net mass per area in each cross
+    section along the thalweg (massCrossType): the mean (area weighted, Mean) or largest (Max) value
+
+    Parameters
+    -----------
+    cfgSetup: configparser section
+        AIMECSETUP section, used: runoutResType, thresholdValue, minValueField, massCrossType (Max or Mean)
+    pathDict: dict
+        info on avalancheDir, used: projectName, pathResult, displayRunoutResType (optional)
+    rasterTransfo: dict
+        info on domain transformation, used: s, l, cellSizeSL, indStartOfRunout, labelRunout
+    netMassRasterSL: 2D numpy array
+        net mass change per area as analysed in aimecTools.analyzeMassChange (detrained + stopped -
+        entrained) transformed into the (s, l) coordinate system (rows along s), plotted with the opposite
+        sign
+    runoutRasterSL: 2D numpy array
+        runoutResType raster of the same simulation transformed into the (s, l) coordinate system
+    contourDict: dict
+        contour lines of the runoutResType field for thresholdValue in the (s, l) coordinate system, one key per
+        simName (see fetchContourLines)
+    resAnalysisRow: pandas Series
+        aimec results of the simulation, used: simName, CrossMean, CrossMax and Total of massEntCum,
+        massDetCum and massStopCum, massChangeCumCrossMeanTotal and massChangeCumCrossMaxTotal (see
+        aimecTools.analyzeMassChange)
+
+    Returns
+    --------
+    plotPath: pathlib path
+        path to the saved plot (None if plots are not saved)
+    """
+    massCrossType = cfgSetup["massCrossType"].lower()
+    crossType = "CrossMax" if massCrossType == "max" else "CrossMean"
+    prefix = "largest" if massCrossType == "max" else "mean"
+    labelFormat = prefix + " %s in cross section (total %.3g kg)"
+    yLabel = "entrained (> 0) and deposited mass (< 0) (%s)" % pU.cfgPlotUtils["unitmassChangeCum"]
+
+    # change of the flowing mass: entrained mass > 0 (net entrainment in the colors of the high end of the
+    # colormap), detrained and stopped mass < 0 (net deposition in the colors of the low end)
+    cmapNet = pU.colorMaps["massChangeCum"]["cmap"]
+    lines = []
+    for resType, sign, color in [
+        ("massEntCum", 1.0, cmapNet(0.9)),
+        ("massDetCum", -1.0, cmapCrameri.batlow(0.35)),
+        ("massStopCum", -1.0, cmapNet(0.1)),
+    ]:
+        label = labelFormat % (pU.cfgPlotUtils["name" + resType], resAnalysisRow[resType + "Total"])
+        values = sign * np.asarray(resAnalysisRow[resType + crossType], dtype=float)
+        lines.append((values, dict(color=color, linewidth=2.5, alpha=0.4, label=label)))
+    # the net mass change is analysed as the surface change (deposition > 0), shown with the opposite sign
+    if massCrossType == "max":
+        netValues = resAnalysisRow["massChangeCumCrossMaxTotal"]
+        labelNet = "largest net mass change in cross section (entrainment or deposition)"
+    else:
+        netValues = resAnalysisRow["massChangeCumCrossMeanTotal"]
+        labelNet = "mean net mass change in cross section (entrained - detrained - stopped)"
+    lines.append((-np.asarray(netValues, dtype=float), dict(color="k", linewidth=1.0, label=labelNet)))
+
+    simName = resAnalysisRow["simName"]
+    plotPath = plotFieldAlongThalweg(
+        cfgSetup,
+        pathDict,
+        rasterTransfo,
+        -netMassRasterSL,
+        "massChangeCum",
+        runoutRasterSL,
+        contourDict,
+        simName,
+        lines,
+        title="net mass change: entrainment (> 0) and deposition (< 0)",
+        colorBarTitle="net mass change",
+        yLabel=yLabel,
+        outFileName=pathDict["projectName"] + ("_%s_massAlongThalweg" % simName),
+        # entrainment (> 0) and deposition (< 0) cover different parts of the panel
+        legendLoc="best",
+    )
+
+    return plotPath
+
+
+def plotFlowMassAlongThalweg(
+    cfgSetup, pathDict, rasterTransfo, flowMassRasterSL, runoutRasterSL, contourDict, resAnalysisRow
+):
+    """plot the peak flowing mass (pft * rho) along the thalweg
+
+    top panel: peak flowing mass per area in the thalweg-following (s, l) domain with the outline of the
+    runoutResType field (thresholdValue) and the thalweg (l = 0)
+    bottom panel: peak flowing mass per area in each cross section along the thalweg (massCrossType, as for
+    the entrained, detrained and stopped mass): the mean (area weighted, Mean) or largest (Max) value
+
+    Parameters
+    -----------
+    cfgSetup: configparser section
+        AIMECSETUP section, used: runoutResType, thresholdValue, minValueField, massCrossType (Max or Mean)
+    pathDict: dict
+        info on avalancheDir, used: projectName, pathResult, displayRunoutResType (optional)
+    rasterTransfo: dict
+        info on domain transformation, used: s, l, cellSizeSL, indStartOfRunout, labelRunout
+    flowMassRasterSL: 2D numpy array
+        peak flowing mass per area (pft * rho) in the (s, l) coordinate system (rows along s)
+    runoutRasterSL: 2D numpy array
+        runoutResType raster of the same simulation transformed into the (s, l) coordinate system
+    contourDict: dict
+        contour lines of the runoutResType field for thresholdValue in the (s, l) coordinate system, one key per
+        simName (see fetchContourLines)
+    resAnalysisRow: pandas Series
+        aimec results of the simulation, used: simName, flowMassCrossMax and flowMassCrossMean (see
+        aimecTools.analyzeFlowMass)
+
+    Returns
+    --------
+    plotPath: pathlib path
+        path to the saved plot (None if plots are not saved)
+    """
+    massCrossType = cfgSetup["massCrossType"].lower()
+    crossType = "CrossMax" if massCrossType == "max" else "CrossMean"
+    prefix = "largest" if massCrossType == "max" else "mean"
+    values = np.asarray(resAnalysisRow["flowMass" + crossType], dtype=float)
+    label = "%s peak flowing mass in cross section (max %.3g kg/m²)" % (prefix, np.nanmax(values))
+    yLabel = "peak flowing mass (%s)" % pU.cfgPlotUtils["unitflowMass"]
+    lines = [(values, dict(color=pU.colorMaps["flowMass"]["cmap"](0.7), linewidth=1.5, label=label))]
+    simName = resAnalysisRow["simName"]
+    plotPath = plotFieldAlongThalweg(
+        cfgSetup,
+        pathDict,
+        rasterTransfo,
+        flowMassRasterSL,
+        "flowMass",
+        runoutRasterSL,
+        contourDict,
+        simName,
+        lines,
+        title="peak flowing mass per area (pft $\\cdot \\rho$)",
+        colorBarTitle="peak flowing mass",
+        yLabel=yLabel,
+        outFileName=pathDict["projectName"] + ("_%s_flowMassAlongThalweg" % simName),
+    )
+
+    return plotPath
+
+
+def plotFieldAlongThalweg(
+    cfgSetup,
+    pathDict,
+    rasterTransfo,
+    fieldSL,
+    fieldResType,
+    runoutRasterSL,
+    contourDict,
+    simName,
+    lines,
+    title,
+    colorBarTitle,
+    yLabel,
+    outFileName,
+    legendLoc="upper left",
+):
+    """plot a field in the thalweg coordinate system (top) and values in each cross section along the thalweg
+    (bottom), used for the surface change and mass plots along the thalweg
+
+    top panel: field in the thalweg-following (s, l) domain (colormap of fieldResType as for the peak field
+    plots, cells with |value| <= minValueField are masked) with the outline of the runoutResType field
+    (thresholdValue), the thalweg (l = 0) and the start of the runout area (if defined)
+    both panels are zoomed to where the field or the runoutResType field is above the thresholds
+
+    Parameters
+    -----------
+    cfgSetup: configparser section
+        AIMECSETUP section, used: runoutResType, thresholdValue, minValueField
+    pathDict: dict
+        info on avalancheDir, used: pathResult, displayRunoutResType (optional)
+    rasterTransfo: dict
+        info on domain transformation, used: s, l, cellSizeSL, indStartOfRunout, labelRunout,
+        startOfRunoutAreaAngle (optional)
+    fieldSL: 2D numpy array
+        field transformed into the (s, l) coordinate system (rows along s)
+    fieldResType: str
+        key of the field in pU.colorMaps and its unit in plotUtilsCfg.ini
+    runoutRasterSL: 2D numpy array
+        runoutResType raster of the same simulation transformed into the (s, l) coordinate system
+    contourDict: dict
+        contour lines of the runoutResType field for thresholdValue in the (s, l) coordinate system, one key per
+        simName (see fetchContourLines)
+    simName: str
+        name of the simulation
+    lines: list
+        lines of the bottom panel, tuples of (values in each cross section, keyword arguments of plt.plot)
+    title, colorBarTitle, yLabel: str
+        title of the top panel, title of its colorbar and y label of the bottom panel
+    outFileName: str
+        name of the saved plot
+    legendLoc: str
+        location of the legend of the bottom panel (matplotlib legend loc)
+
+    Returns
+    --------
+    plotPath: pathlib path
+        path to the saved plot (None if plots are not saved)
+    """
+
+    s = rasterTransfo["s"]
+    l = rasterTransfo["l"]
+    indStartOfRunout = rasterTransfo["indStartOfRunout"]
+    runoutResType = cfgSetup["runoutResType"]
+    displayRunoutResType = pathDict.get("displayRunoutResType", runoutResType)
+    thresholdValue = cfgSetup.getfloat("thresholdValue")
+    minValue = cfgSetup.getfloat("minValueField")
+    unit = pU.cfgPlotUtils["unit" + fieldResType]
+    unitRunout = pU.cfgPlotUtils["unit" + runoutResType]
+    colorMapDict = pU.colorMaps[fieldResType]
+
+    # only show cells where the field is not 0
+    fieldNoNan = np.nan_to_num(fieldSL)
+    nonZero = np.abs(fieldNoNan) > minValue
+    maskedField = np.ma.masked_where(~nonZero, fieldSL)
+
+    # zoom to where the field or the runoutResType exceeds the threshold
+    affected = nonZero | (np.nan_to_num(runoutRasterSL) > thresholdValue)
+    sIndMin, sIndMax, lIndMin, lIndMax = pU.constrainPlotsToData(affected, rasterTransfo["cellSizeSL"])
+
+    # colormap as for the peak field plots, masked cells are white
+    vMin = np.min(fieldNoNan[nonZero]) if np.any(nonZero) else -minValue
+    vMax = np.max(fieldNoNan[nonZero]) if np.any(nonZero) else minValue
+    cmap, _, ticks, norm = pU.makeColorMap(colorMapDict, vMin, vMax, continuous=pU.contCmap)
+    # diverging colormaps: values below the lowest level are shown in the color of the lowest level
+    diverging = colorMapDict.get("diverging", False)
+    extend = "min" if diverging and ticks is not None and vMin < ticks[0] else "neither"
+
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(pU.figW * 2, pU.figH * 1.6), sharex=True)
+
+    # top: field in the thalweg coordinate system
+    ref0, im = pU.NonUnifIm(
+        ax1,
+        s,
+        l,
+        np.transpose(maskedField),
+        "",
+        "$L_{XY}$ (thalweg) (m)",
+        extent=[s.min(), s.max(), l.min(), l.max()],
+        cmap=cmap,
+        norm=norm,
+    )
+    # outline of the runoutResType field (contour lines computed in aimecTools.analyzeArea)
+    labelRunout = "%s > %s %s" % (displayRunoutResType, cfgSetup["thresholdValue"], unitRunout)
+    for key in contourDict.get(simName, {}):
+        addLinePlot(contourDict[simName][key], "k", labelRunout, ax1, key, zorder=3, linestyle="dashed")
+    ax1.axhline(0.0, color="grey", linestyle="-.", linewidth=1.0, label="thalweg (l = 0)")
+    # start of the runout area only if it was defined (defineRunoutArea), otherwise it is the start of the thalweg
+    showRunoutArea = not np.isnan(rasterTransfo.get("startOfRunoutAreaAngle", np.nan))
+    if showRunoutArea:
+        ax1.axvline(
+            s[indStartOfRunout], color="k", linestyle=":", linewidth=1.0, label=rasterTransfo["labelRunout"]
+        )
+    ax1.legend(loc="upper left", fontsize=8)
+    ax1.set_ylim([l[lIndMin], l[lIndMax]])
+    ax1.set_title(title)
+    # colorbar in an axes of its own, the bottom panel gets an empty one of the same size, so s is aligned
+    cax1 = make_axes_locatable(ax1).append_axes("right", size="2%", pad=0.1)
+    pU.addColorBar(im, ax1, ticks, unit, title=colorBarTitle, extend=extend, cax=cax1)
+
+    # bottom: values in each cross section along the thalweg
+    ax2.axhline(0.0, color="grey", linewidth=0.8)
+    for values, plotKwargs in lines:
+        ax2.plot(s, values, linestyle="-", **plotKwargs)
+    if showRunoutArea:
+        ax2.axvline(s[indStartOfRunout], color="k", linestyle=":", linewidth=1.0)
+    ax2.set_xlim([s[sIndMin], s[sIndMax]])
+    ax2.set_xlabel("$S_{XY}$ (thalweg) (m)")
+    ax2.set_ylabel(yLabel)
+    ax2.grid(axis="y", color="lightgrey", linewidth=0.5)
+    ax2.legend(loc=legendLoc, fontsize=8)
+    cax2 = make_axes_locatable(ax2).append_axes("right", size="2%", pad=0.1)
+    cax2.axis("off")
+
+    pU.putAvaNameOnPlot(ax2, simName, date=True, color="grey", fontsize=8)
+    plotPath = pU.saveAndOrPlot(pathDict, outFileName, fig)
+
+    return plotPath
+
+
 def getIndicesVel(pfvCM, velocityThreshold):
     """create indices of peak flow velocity cross max vector first above tresholdValue and first
         below threshold again
@@ -1746,8 +2142,21 @@ def referenceLinePlot(refLineRasterXY, dem, refLine, rasterTransfo, refRasterSL,
 
     # second panel SL coordinates
     ax2.set_title('Raster SL reference %s' % refLineSL['type'])
-    pU.NonUnifIm(ax2, rasterTransfo['l'], rasterTransfo['s'], refRasterSL, '$L_{XY}$ (thalweg) (m)', '$S_{XY}$ (thalweg) (m)',
-                     extent=[rasterTransfo['l'].min(), rasterTransfo['l'].max(), rasterTransfo['s'].min(), rasterTransfo['s'].max()], aspect='equal')
+    pU.NonUnifIm(
+        ax2,
+        rasterTransfo["l"],
+        rasterTransfo["s"],
+        refRasterSL,
+        "$L_{XY}$ (thalweg) (m)",
+        "$S_{XY}$ (thalweg) (m)",
+        extent=[
+            rasterTransfo["l"].min(),
+            rasterTransfo["l"].max(),
+            rasterTransfo["s"].min(),
+            rasterTransfo["s"].max(),
+        ],
+        aspect="equal",
+    )
     if refLineSL['type'] == 'point':
         ax2.plot(refLineSL['l'], refLineSL['s'], 'b', linestyle='', marker='*', markersize=4, label='point in SL')
     else:
@@ -1791,11 +2200,22 @@ def compareRunoutLines(cfgSetup, refDataTransformed, newRaster, runoutLine, rast
     ax1 = fig.add_subplot(1, 1, 1)
     ax1.set_title('Runout lines')
 
-    pU.NonUnifIm(ax1, rasterTransfo['l'], rasterTransfo['s'], maskedArray,
-                '$L_{XY}$ (thalweg) (m)', '$S_{XY}$ (thalweg) (m)',
-                extent=[rasterTransfo['l'].min(), rasterTransfo['l'].max(),
-                 rasterTransfo['s'].min(), rasterTransfo['s'].max()], cmap=cmapTF,
-                 aspect='equal')
+    pU.NonUnifIm(
+        ax1,
+        rasterTransfo["l"],
+        rasterTransfo["s"],
+        maskedArray,
+        "$L_{XY}$ (thalweg) (m)",
+        "$S_{XY}$ (thalweg) (m)",
+        extent=[
+            rasterTransfo["l"].min(),
+            rasterTransfo["l"].max(),
+            rasterTransfo["s"].min(),
+            rasterTransfo["s"].max(),
+        ],
+        cmap=cmapTF,
+        aspect="equal",
+    )
 
     ax1.plot(runoutLine['l'], runoutLine['s'], 'k', label='simulation')
 

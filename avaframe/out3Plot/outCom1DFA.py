@@ -672,7 +672,8 @@ def plotResFields(fields, cfg, tPlot, dem, totalMass):
     Parameters
     -----------
     fields: dict
-        dictionary with fields of FV, FT, cResRaster, detKRaster of current time step
+        dictionary with fields of FV, FT, cResRaster, detRaster, cResRasterOrig of current time step and the
+        cumulated detrained mass massDetCum
     cfg: configparser object
         configuration settings of com1DFA - FV, FT thresholds for resistance processes
     tPlot: int
@@ -702,8 +703,10 @@ def plotResFields(fields, cfg, tPlot, dem, totalMass):
     det = np.flipud(np.where(fields["detRaster"] == 0, np.nan, fields["detRaster"]))
     fv = np.flipud(np.where(fields["FV"] == 0, np.nan, fields["FV"]))
     ft = np.flipud(np.where(fields["FT"] == 0, np.nan, fields["FT"]))
-    dmDet = np.flipud(np.where(fields["dmDet"] == 0, np.nan, fields["dmDet"]))
-    FTDet = dmDet / (cfg.getfloat("rho") * dem["areaRaster"])
+    # cumulated detrained mass per area (>= 0) and detrained thickness (<= 0, change of the flow thickness)
+    massDet = np.where(fields["massDetCum"] == 0, np.nan, fields["massDetCum"]) / dem["areaRaster"]
+    FTDet = np.flipud(-massDet / cfg.getfloat("rho"))
+    massDet = np.flipud(massDet)
 
     # plot resistance model parameter and detrainment parameter
     im1 = ax[0, 0].imshow(cRes, vmin=0, vmax=cfg.getfloat("cRes"), extent=extentCellCenters, zorder=4)
@@ -747,17 +750,21 @@ def plotResFields(fields, cfg, tPlot, dem, totalMass):
     )
 
     # fetch colormaps for FV and FT colorcode values below and above thresholds, mask 0 values
-    dmMin, dmMax = setMinMax(dmDet)
+    massDetMin, massDetMax = setMinMax(massDet)
     FTDetMin, FTDetMax = setMinMax(FTDet)
 
-    cmap5, col, ticks, norm = pU.makeColorMap(pU.colorMaps["dmDet"], dmMin, dmMax, continuous=pU.contCmap)
+    cmap5, col, ticks, norm = pU.makeColorMap(
+        pU.colorMaps["massDetCum"], massDetMin, massDetMax, continuous=pU.contCmap
+    )
     cmap6, col, ticks, norm = pU.makeColorMap(
         pU.colorMaps["FTDet"], FTDetMin, FTDetMax, continuous=pU.contCmap
     )
     cmap5 = cmap5.with_extremes(bad="none")
     cmap6 = cmap6.with_extremes(bad="none")
     # add FV and FT fields
-    im5 = ax[0, 2].imshow(dmDet, cmap=cmap5, vmin=dmMin, vmax=dmMax, extent=extentCellCenters, zorder=4)
+    im5 = ax[0, 2].imshow(
+        massDet, cmap=cmap5, vmin=massDetMin, vmax=massDetMax, extent=extentCellCenters, zorder=4
+    )
     im6 = ax[1, 2].imshow(
         FTDet,
         cmap=cmap6,
@@ -767,7 +774,7 @@ def plotResFields(fields, cfg, tPlot, dem, totalMass):
         zorder=4,
     )
     # set title
-    ax[0, 2].set_title("dmDet (kg)")
+    ax[0, 2].set_title("massDetCum (kgm-2)")
     ax[1, 2].set_title("FTDet (m)")
     # add colorbar
     fig.colorbar(im5, ax=ax[0, 2])
