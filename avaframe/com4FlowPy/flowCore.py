@@ -312,15 +312,17 @@ def run(optTuple):
     release_list = split_release(release, nChunks, relIdArray, calcThalweg)
 
     # select compute engine: "numba" JIT kernel, else the default Python (Cell) path.
-    # numba does not (yet) implement infra/back-calculation, previewMode or the
-    # release-id (relIdPolygon/relIdCount) outputs, so fall back to the Python
+    # numba does not (yet) implement infra/back-calculation, previewMode, the
+    # release-id (relIdPolygon/relIdCount) outputs or the generation-wise
+    # computation (calcGeneration/calcThalweg), so fall back to the Python
     # engine when any of those are active.
     engine = optTuple[2].get("engine", "python")
     calcFunc = calculation
     if engine == "numba":
-        if infraBool or previewMode or relIdBool:
-            log.warning("engine=numba does not support infra/previewMode/relId outputs — "
-                        "falling back to the Python engine for this run")
+        if infraBool or previewMode or relIdBool or calcGeneration or calcThalweg:
+            log.warning("engine=numba does not support infra/previewMode/relId outputs/"
+                        "calcGeneration/calcThalweg — falling back to the Python engine "
+                        "for this run")
         else:
             try:
                 from avaframe.com4FlowPy.flowCoreNumba import calculationNumba
