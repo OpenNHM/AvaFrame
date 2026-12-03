@@ -521,11 +521,13 @@ def calculationNumba(args):
     exp0 = float(args[4])
     flux_threshold = float(args[5])
     max_z0 = float(args[6])
-    nodata = float(args[7])
-    cellsize = float(args[8])
-    forestBool = args[10]
-    varParams = args[11]
-    fluxDistOldVersionBool = bool(args[12])
+    # argument layout identical to flowCore.calculation()
+    rasterAttributes = args[7]
+    nodata = float(rasterAttributes["nodata"])
+    cellsize = float(rasterAttributes["cellsize"])
+    forestBool = args[9]
+    varParams = args[10]
+    fluxDistOldVersionBool = bool(args[11])
 
     varUmaxBool = varParams["varUmaxBool"]
     varUmaxArray = varParams["varUmaxArray"]
@@ -534,8 +536,8 @@ def calculationNumba(args):
     varExponentBool = varParams["varExponentBool"]
     varExponentArray = varParams["varExponentArray"]
 
-    forestArray = args[14] if forestBool else None
-    forestParams = args[15] if forestBool else None
+    forestArray = args[13] if forestBool else None
+    forestParams = args[14] if forestBool else None
     (fmCode, forestInteraction, maxFr, minFr, noFrZ, maxDe, minDe, noDeZ,
      detrainBool, layerRel, skipForestDist) = _forest_scalars(forestBool, forestParams)
 
