@@ -444,6 +444,8 @@ def extendProfileTop(extTopOption, particlesIni, profile, dem=None, cfg=None, co
     profile: dict
         extended profile
     """
+    xExtTop = None
+
     if extTopOption == 0:
         # get highest particle
         indTop = np.argmax(particlesIni["z"])
