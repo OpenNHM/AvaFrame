@@ -33,19 +33,29 @@ def _default_var():
 
 
 def _args(dem, pra, *, alpha=25.0, forestBool=False, forestParams=None,
-          forestArray=None, varParams=None, outputs=None):
+          forestArray=None, varParams=None, outputs=None, calcGeneration=False,
+          relIdArray=None, thalwegDir=None):
+    """Argument list of flowCore.calculation(); a thalweg per release area
+    (thalwegSaveRam) is computed if relIdArray and thalwegDir are provided."""
     if varParams is None:
         varParams = _default_var()
     if outputs is None:
         outputs = ["zDelta", "flux", "cellCounts", "zDeltaSum", "fpTravelAngleMax",
                    "fpTravelAngleMin", "slTravelAngle", "travelLengthMax",
                    "travelLengthMin", "routFluxSum", "depFluxSum"]
-    relOutputParams = {"relIdBool": False, "relIdArray": None,
+    calcThalweg = thalwegDir is not None
+    relOutputParams = {"relIdBool": calcThalweg, "relIdArray": relIdArray,
                        "relVolBool": False, "relVolArray": None}
-    rasterAttributes = {"cellsize": 10.0, "nodata": -9999}
-    calcGeneration = False
-    calcThalweg = False
-    thalwegParameters = {"thalwegSaveRam": False}
+    rasterAttributes = {"cellsize": 10.0, "nodata": -9999, "nrows": dem.shape[0],
+                        "ncols": dem.shape[1], "xllcenter": 1000.0, "yllcenter": 2000.0,
+                        "extentTile": ((3, 3 + dem.shape[0]), (5, 5 + dem.shape[1]))}
+    if calcThalweg:
+        thalwegParameters = {"thalwegDir": thalwegDir, "thalwegCenterOf": "['flux']",
+                             "thalwegVariables": "['x', 'y', 'z', 's', 'zDelta']",
+                             "calcRelID": True, "thalwegSaveRam": True,
+                             "videoRelId": "", "videoDataVariable": "zDelta"}
+    else:
+        thalwegParameters = {"thalwegSaveRam": False}
     return [dem, None, pra, alpha, 8, 3e-4, 270, rasterAttributes, False, forestBool,
             varParams, False, False, forestArray, forestParams, outputs, relOutputParams,
             calcGeneration, calcThalweg, thalwegParameters]
@@ -136,4 +146,203 @@ def test_numba_matches_python_variableAlphaUmax():
     var["varUmaxArray"] = np.full_like(dem, 150.0)   # per-cell zDeltaLim (m)
     args = _args(dem, _pra(dem), varParams=var)
     _compare(flowCore.calculation(args), flowCoreNumba.calculationNumba(args))
+
+
+# ---------------------------------------------------------------------------
+# generation-wise computation (calcGeneration) and thalweg per release area
+# ---------------------------------------------------------------------------
+
+_FOREST_FRICTION = {"forestModule": "forestFriction", "maxAddedFriction": 20.0,
+                    "minAddedFriction": 2.0, "velThForFriction": 30.0, "maxDetrainment": 0.0,
+                    "minDetrainment": 0.0, "velThForDetrain": 0.0, "fFrLayerType": "absolute",
+                    "skipForestDist": 0.0, "forestInteraction": True}
+
+
+def _variableParams(dem):
+    """Variable alpha, zDeltaLim and exponent rasters that differ between startcells."""
+    _, xx = np.mgrid[0:dem.shape[0], 0:dem.shape[1]].astype(np.float64)
+    var = _default_var()
+    var["varAlphaBool"] = True
+    var["varAlphaArray"] = 20.0 + 0.25 * xx
+    var["varUmaxBool"] = True
+    var["varUmaxArray"] = 120.0 + 2.0 * xx
+    var["varExponentBool"] = True
+    var["varExponentArray"] = 6.0 + 0.1 * xx
+    return var
+
+
+def _releaseAreas(dem, areas):
+    """Release raster and release id raster from {id: (rowSlice, colSlice)}."""
+    pra = np.zeros_like(dem, dtype=np.int32)
+    relId = np.zeros_like(dem, dtype=np.float64)
+    for areaId, (rows, cols) in areas.items():
+        pra[rows, cols] = 1
+        relId[rows, cols] = areaId
+    return pra, relId
+
+
+_TWO_AREAS = {1: (slice(1, 3), slice(19, 22)), 2: (slice(1, 3), slice(6, 9))}
+
+
+def _runThalweg(tmp_path, dem, pra, relId, **kwargs):
+    """Run both engines with a thalweg per release area, each with its own thalwegDir."""
+    results = {}
+    for engine, calcFunc in (("python", flowCore.calculation),
+                             ("numba", flowCoreNumba.calculationNumba)):
+        thalwegDir = tmp_path / engine
+        thalwegDir.mkdir()
+        args = _args(dem, pra.copy(), calcGeneration=True, relIdArray=relId,
+                     thalwegDir=thalwegDir, **kwargs)
+        results[engine] = (calcFunc(args), thalwegDir)
+    return results
+
+
+def _compareThalweg(results):
+    """Rasters and thalweg pickles of both engines are identical; returns the thalweg data."""
+    (py, dirPy), (nb, dirNb) = results["python"], results["numba"]
+    _compare(py, nb)
+    filesPy = sorted(f.name for f in dirPy.iterdir())
+    filesNb = sorted(f.name for f in dirNb.iterdir())
+    assert filesPy == filesNb
+    thalwegs = {}
+    for name in filesPy:
+        dataPy = np.load(dirPy / name, allow_pickle=True)
+        dataNb = np.load(dirNb / name, allow_pickle=True)
+        assert list(dataPy.keys()) == list(dataNb.keys()), name
+        for key in dataPy:
+            assert np.array_equal(np.asarray(dataPy[key], dtype=np.float64),
+                                  np.asarray(dataNb[key], dtype=np.float64)), f"{name}: {key}"
+        thalwegs[name] = dataNb
+    return thalwegs
+
+
+def test_numba_matches_python_generation():
+    dem = _make_dem()
+    args = _args(dem, _pra(dem), calcGeneration=True)
+    py = flowCore.calculation(args)
+    _compare(py, flowCoreNumba.calculationNumba(args))
+    assert (py[2] > 0).sum() > 100
+
+
+def test_numba_matches_python_generation_differsFromNoGeneration():
+    """The generation-wise kernel path is a different computation than the default one."""
+    dem = _make_dem()
+    pra, _ = _releaseAreas(dem, _TWO_AREAS)
+    noGen = flowCoreNumba.calculationNumba(_args(dem, pra.copy()))
+    gen = flowCoreNumba.calculationNumba(_args(dem, pra.copy(), calcGeneration=True))
+    assert not np.array_equal(noGen[10], gen[10])
+
+
+def test_numba_matches_python_generation_multipleRelease():
+    dem = _make_dem()
+    pra, _ = _releaseAreas(dem, _TWO_AREAS)
+    args = _args(dem, pra, calcGeneration=True)
+    py = flowCore.calculation(args)
+    _compare(py, flowCoreNumba.calculationNumba(args))
+    # overlapping paths: cells reached from several startcells
+    assert py[2].max() > 1
+
+
+def test_numba_matches_python_generation_forestFriction():
+    dem = _make_dem()
+    forest = np.zeros_like(dem)
+    forest[10:20, :] = 0.6
+    pra, _ = _releaseAreas(dem, _TWO_AREAS)
+    args = _args(dem, pra, calcGeneration=True, forestBool=True,
+                 forestParams=_FOREST_FRICTION, forestArray=forest)
+    py = flowCore.calculation(args)
+    nb = flowCoreNumba.calculationNumba(args)
+    _compare(py, nb)
+    assert np.array_equal(np.asarray(py[13], float), np.asarray(nb[13], float))
+    assert py[13].max() > 0
+
+
+def test_numba_matches_python_generation_variableParams():
+    dem = _make_dem()
+    pra, _ = _releaseAreas(dem, _TWO_AREAS)
+    args = _args(dem, pra, calcGeneration=True, varParams=_variableParams(dem))
+    _compare(flowCore.calculation(args), flowCoreNumba.calculationNumba(args))
+
+
+def test_numba_matches_python_thalweg_singleReleaseArea(tmp_path):
+    dem = _make_dem()
+    pra, relId = _releaseAreas(dem, {7: (slice(1, 3), slice(13, 17))})
+    thalwegs = _compareThalweg(_runThalweg(tmp_path, dem, pra, relId))
+    assert list(thalwegs) == ["thalwegData_CoF_7.pickle"]
+    data = thalwegs["thalwegData_CoF_7.pickle"]
+    assert data["numberGen"] > 10
+    for key in ("x", "y", "travelLength", "zdelta", "gamma", "zDeltaMax", "col", "row"):
+        assert len(data[key]) == data["numberGen"]
+
+
+def test_numba_matches_python_thalweg_twoReleaseAreas(tmp_path):
+    dem = _make_dem()
+    pra, relId = _releaseAreas(dem, _TWO_AREAS)
+    thalwegs = _compareThalweg(_runThalweg(tmp_path, dem, pra, relId))
+    assert list(thalwegs) == ["thalwegData_CoF_1.pickle", "thalwegData_CoF_2.pickle"]
+    xStart = [thalwegs[name]["x"][0] for name in thalwegs]
+    assert xStart[0] > xStart[1]
+
+
+def test_numba_matches_python_thalweg_forestFriction(tmp_path):
+    dem = _make_dem()
+    forest = np.zeros_like(dem)
+    forest[10:20, :] = 0.6
+    pra, relId = _releaseAreas(dem, _TWO_AREAS)
+    results = _runThalweg(tmp_path, dem, pra, relId, forestBool=True,
+                          forestParams=_FOREST_FRICTION, forestArray=forest)
+    thalwegs = _compareThalweg(results)
+    assert len(thalwegs) == 2
+    assert np.array_equal(np.asarray(results["python"][0][13], float),
+                          np.asarray(results["numba"][0][13], float))
+
+
+def test_numba_matches_python_thalweg_variableParams(tmp_path):
+    dem = _make_dem()
+    pra, relId = _releaseAreas(dem, _TWO_AREAS)
+    thalwegs = _compareThalweg(_runThalweg(tmp_path, dem, pra, relId,
+                                           varParams=_variableParams(dem)))
+    alphas = [thalwegs[name]["alpha"] for name in thalwegs]
+    assert alphas[0] != alphas[1]
+
+
+def test_numba_matches_python_thalweg_nodataInPath(tmp_path):
+    dem = _make_dem()
+    dem[12:15, 12:17] = -9999
+    pra, relId = _releaseAreas(dem, {7: (slice(1, 3), slice(13, 17))})
+    results = _runThalweg(tmp_path, dem, pra, relId)
+    thalwegs = _compareThalweg(results)
+    assert len(thalwegs) == 1
+    # the path is cut at the nodata cells
+    assert results["numba"][0][2][11:16, 11:18].sum() == 0
+
+
+def test_numba_matches_python_thalweg_lastStartcellSkipped(tmp_path):
+    """The last startcell of release area 2 is skipped (nodata neighbour): as in the
+    Python engine no thalweg is saved for area 2 and its cells are added to area 1."""
+    dem = _make_dem()
+    dem[3, 9] = -9999
+    pra, relId = _releaseAreas(dem, _TWO_AREAS)
+    thalwegs = _compareThalweg(_runThalweg(tmp_path, dem, pra, relId))
+    assert list(thalwegs) == ["thalwegData_CoF_1.pickle"]
+
+
+def test_numba_matches_python_thalweg_queueGrowth(tmp_path, monkeypatch):
+    """A queue overflow re-runs the chunk; rasters and thalwegs are not affected."""
+    monkeypatch.setattr(flowCoreNumba, "_INITIAL_QUEUE_SIZE", 8)
+    dem = _make_dem()
+    pra, relId = _releaseAreas(dem, _TWO_AREAS)
+    results = _runThalweg(tmp_path, dem, pra, relId)
+    thalwegs = _compareThalweg(results)
+    assert len(thalwegs) == 2
+    assert (results["numba"][0][2] > 0).sum() > 8
+
+
+def test_calculationNumba_thalwegUnsupportedSettings(tmp_path):
+    dem = _make_dem()
+    pra, relId = _releaseAreas(dem, _TWO_AREAS)
+    args = _args(dem, pra, calcGeneration=True, relIdArray=relId, thalwegDir=tmp_path)
+    args[19]["thalwegSaveRam"] = False
+    with pytest.raises(ValueError, match="thalwegSaveRam"):
+        flowCoreNumba.calculationNumba(args)
 
