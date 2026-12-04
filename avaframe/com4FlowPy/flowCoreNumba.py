@@ -22,16 +22,24 @@ flowCore.calculation() for the fluxDistOldVersion=False path:
     redistributed over >=threshold children, flux-conservation correction, and
     deposition (fluxDep) when count == 0.
 
-Paths NOT handled here fall back to the Python engine (see run()): infra /
-back-calculation and previewMode.
+With calcGeneration the BFS is computed generation-wise as in
+flowCore.calculation(), with the sums of the flux distribution in the order of
+np.sum, so that flux is reproduced in double precision. This allows to compute one
+thalweg per release area (thalwegReleaseArea and thalwegSaveRam) with flowPath.Path.
+
+Paths NOT handled here fall back to the Python engine (see
+flowCore.getNumbaUnsupportedSettings()): infra / back-calculation, previewMode,
+relIdPolygon / relIdCount outputs and the other thalweg settings.
 """
 import logging
 import math
+from types import SimpleNamespace
 
 import numpy as np
 from numba import njit
 
 from avaframe.com4FlowPy.flowCore import get_start_idx
+from avaframe.com4FlowPy.flowPath import Path
 
 log = logging.getLogger(__name__)
 
@@ -49,6 +57,28 @@ _FM_NONE = 0
 _FM_FRICTION = 1
 _FM_DETRAINMENT = 2
 _FM_FRICTIONLAYER = 3
+
+# initial size of the per-BFS queue workspace (grown on overflow, see calculationNumba)
+_INITIAL_QUEUE_SIZE = 1 << 17  # 131072
+
+
+@njit(cache=True, inline="always")
+def _sumNeighbours(values, n, numpyOrder):
+    """Sum the first n (<= 9) values.
+
+    With numpyOrder the summation order of np.sum is used (pairwise for n >= 8), which
+    reproduces the sums of flowClass.Cell in double precision; else left to right.
+    """
+    if numpyOrder and n >= 8:
+        res = ((values[0] + values[1]) + (values[2] + values[3])) + (
+            (values[4] + values[5]) + (values[6] + values[7]))
+        for i in range(8, n):
+            res += values[i]
+        return res
+    res = 0.0
+    for i in range(n):
+        res += values[i]
+    return res
 
 
 @njit(cache=True)
@@ -71,8 +101,17 @@ def _bfs_single(dem, forest, H, W, nodata, row_start, col_start,
                 q_r, q_c, q_zdelta, q_flux, q_is_start, q_first_parent_start,
                 q_mindist, q_mindist3d, q_fic, q_isforest,
                 q_n_parents, q_pdir, q_pzd, q_pmd, q_pmd3d,
-                modified_r, modified_c):
-    """Run the BFS for one release pixel, accumulating into the output arrays."""
+                modified_r, modified_c,
+                # generation-wise computation (dummies when calcGeneration is False)
+                calcGeneration, enqCount, q_gen, q_gamma):
+    """Run the BFS for one release pixel, accumulating into the output arrays.
+
+    With calcGeneration the BFS reproduces the generation-wise loop of
+    flowCore.calculation(): a child is only merged into a queue entry of the next
+    generation, the cell count follows the enqueue-count rule, and the queue arrays
+    q_r, q_c, q_gen, q_flux, q_zdelta, q_gamma, q_mindist hold, for the entries
+    [0, return value), the values of every processed cell in processing order.
+    """
     if row_start < 1 or row_start >= H - 1 or col_start < 1 or col_start >= W - 1:
         return 0
     for di in range(-1, 2):
@@ -105,18 +144,35 @@ def _bfs_single(dem, forest, H, W, nodata, row_start, col_start,
     modified_c[0] = col_start
     n_modified = 1
     q_tail = 1
+    if calcGeneration:
+        q_gen[0] = 0
+        enqCount[row_start, col_start] = 1
 
     while q_head < q_tail:
         r = q_r[q_head]
         c = q_c[q_head]
         q_pos = q_head
         q_head += 1
-        pending_qidx[r, c] = -1
-
-        # first-visit count (once per distinct cell reached in this BFS)
-        if visited[r, c] == 0:
-            countArray[r, c] += 1
+        gen = 0
+        if calcGeneration:
+            gen = q_gen[q_pos]
+            # the cell may already be queued again for the next generation
+            if pending_qidx[r, c] == q_pos:
+                pending_qidx[r, c] = -1
+            # cell count as in the generation loop of flowCore.calculation()
+            nEnq = enqCount[r, c]
+            if nEnq == 1:
+                countArray[r, c] += 1
+            elif nEnq > 1 and countArray[r, c] <= 0:
+                countArray[r, c] += 1
             visited[r, c] = 1
+        else:
+            pending_qidx[r, c] = -1
+
+            # first-visit count (once per distinct cell reached in this BFS)
+            if visited[r, c] == 0:
+                countArray[r, c] += 1
+                visited[r, c] = 1
 
         z_delta = q_zdelta[q_pos]
         flux = q_flux[q_pos]
@@ -250,14 +306,17 @@ def _bfs_single(dem, forest, H, W, nodata, row_start, col_start,
             else:
                 beta = math.atan((altitude - dem_ng[i]) / distance[i]) + _HALF_PI
                 tan_beta[i] = math.tan(beta / 2.0)
-        tb_sum = 0.0
+        # sums in the order of np.sum for the generation-wise computation (the thalweg
+        # uses flux in double precision), left to right otherwise
+        sumBuffer = np.zeros(9, dtype=np.float64)
         for i in range(9):
             if tan_beta[i] > 0.0:
-                tb_sum += tan_beta[i] ** exp
+                sumBuffer[i] = tan_beta[i] ** exp
+        tb_sum = _sumNeighbours(sumBuffer, 9, calcGeneration)
         if tb_sum > 0.0:
             for i in range(9):
                 if tan_beta[i] > 0.0:
-                    r_t[i] = tan_beta[i] ** exp / tb_sum
+                    r_t[i] = sumBuffer[i] / tb_sum
 
         # --- fp / sl travel angle (non-start) ---
         max_gamma = 0.0
@@ -285,9 +344,9 @@ def _bfs_single(dem, forest, H, W, nodata, row_start, col_start,
         for i in range(9):
             rt_sum += r_t[i]
         if rt_sum > 0.0:
-            pr_sum = 0.0
             for i in range(9):
-                pr_sum += persistence[i] * r_t[i]
+                sumBuffer[i] = persistence[i] * r_t[i]
+            pr_sum = _sumNeighbours(sumBuffer, 9, calcGeneration)
             if pr_sum > 0.0:
                 for i in range(9):
                     dist[i] = persistence[i] * r_t[i] / pr_sum * flux
@@ -302,10 +361,12 @@ def _bfs_single(dem, forest, H, W, nodata, row_start, col_start,
             for i in range(9):
                 if dist[i] >= flux_threshold:
                     count += 1
-        mass_below = 0.0
+        nBelow = 0
         for i in range(9):
             if dist[i] < flux_threshold:
-                mass_below += dist[i]
+                sumBuffer[nBelow] = dist[i]
+                nBelow += 1
+        mass_below = _sumNeighbours(sumBuffer, nBelow, calcGeneration)
         if mass_below > 0.0 and count > 0:
             add = mass_below / count
             for i in range(9):
@@ -313,9 +374,7 @@ def _bfs_single(dem, forest, H, W, nodata, row_start, col_start,
                     dist[i] += add
                 elif dist[i] < flux_threshold:
                     dist[i] = 0.0
-        dist_sum = 0.0
-        for i in range(9):
-            dist_sum += dist[i]
+        dist_sum = _sumNeighbours(dist, 9, calcGeneration)
         if dist_sum != flux and count > 0:
             corr = (flux - dist_sum) / count
             for i in range(9):
@@ -367,7 +426,8 @@ def _bfs_single(dem, forest, H, W, nodata, row_start, col_start,
             dxp = c - cc
             dyp = r - cr
             pdir_idx = (dyp + 1) * 3 + (dxp + 1)
-            if pq >= 0:
+            # generation-wise: only merge into an entry of the next generation
+            if pq >= 0 and ((not calcGeneration) or q_gen[pq] == gen + 1):
                 q_flux[pq] += ch_flux[k]
                 if ch_zd[k] > q_zdelta[pq]:
                     q_zdelta[pq] = ch_zd[k]
@@ -416,6 +476,9 @@ def _bfs_single(dem, forest, H, W, nodata, row_start, col_start,
                 modified_c[n_modified] = cc
                 n_modified += 1
                 q_tail += 1
+                if calcGeneration:
+                    q_gen[new_pos] = gen + 1
+                    enqCount[cr, cc] += 1
 
         # --- accumulate outputs for the processed cell ---
         if z_delta > zDeltaArray[r, c]:
@@ -452,6 +515,12 @@ def _bfs_single(dem, forest, H, W, nodata, row_start, col_start,
                 if fic > forestIntArray[r, c]:
                     forestIntArray[r, c] = fic
 
+        if calcGeneration:
+            # values of the processed cell, read by the caller (thalweg)
+            q_flux[q_pos] = flux
+            q_gamma[q_pos] = max_gamma
+            q_mindist[q_pos] = min_distance
+
     # finalize once per distinct cell: fold this path's max zDelta into zDeltaSum,
     # then reset per-BFS workspace (zDeltaPath, visited, pending) via the modified list
     for i in range(n_modified):
@@ -462,6 +531,8 @@ def _bfs_single(dem, forest, H, W, nodata, row_start, col_start,
             zDeltaPathArray[rr, cc] = 0.0
             visited[rr, cc] = 0
         pending_qidx[rr, cc] = -1
+        if calcGeneration:
+            enqCount[rr, cc] = 0
 
     return q_tail
 
@@ -507,6 +578,94 @@ def _forest_scalars(forestBool, forestParams):
             detrainBool, layerRel, skipForestDist)
 
 
+_THALWEG_KEYS = ("row", "col", "flux", "zdelta", "gamma", "travelLengthMax")
+
+
+def _newThalwegAccumulator():
+    """Return an empty accumulator for the thalweg values of one release area."""
+    accumulator = {key: [] for key in _THALWEG_KEYS}
+    accumulator["gen"] = []
+    return accumulator
+
+
+def _appendStartCellToAccumulator(accumulator, nCells, qGen, qValues):
+    """Add the processed cells of one startcell to the accumulator of its release area.
+
+    As in flowCore.calculation() with thalwegSaveRam, a generation is only kept if it
+    has children, i.e. the last generation of every startcell is dropped.
+
+    Parameters
+    -----------
+    accumulator: dict
+        accumulator of the release area (see _newThalwegAccumulator)
+    nCells: int
+        number of processed cells of the startcell (return value of _bfs_single)
+    qGen: numpy array
+        generation of every queue entry
+    qValues: dict
+        queue arrays of the kernel, one per key in _THALWEG_KEYS
+    """
+    lastGeneration = qGen[nCells - 1]
+    nKeep = int(np.searchsorted(qGen[:nCells], lastGeneration, side="left"))
+    if nKeep == 0:
+        return
+    accumulator["gen"].append(qGen[:nKeep].copy())
+    for key in _THALWEG_KEYS:
+        accumulator[key].append(qValues[key][:nKeep].copy())
+
+
+def _accumulatorToGenerationLists(accumulator):
+    """Convert the accumulator of a release area to the listsRelId format of flowPath.Path.
+
+    Returns
+    -----------
+    listsRelId: dict
+        for every key in _THALWEG_KEYS a list with one array per generation; within a
+        generation the cells are ordered by startcell and then by processing order,
+        as the merged generation lists of flowCore.calculation()
+    """
+    if len(accumulator["gen"]) == 0:
+        return {key: [] for key in _THALWEG_KEYS}
+    gen = np.concatenate(accumulator["gen"])
+    order = np.argsort(gen, kind="stable")
+    nGenerations = int(gen.max()) + 1
+    bounds = np.searchsorted(gen[order], np.arange(1, nGenerations))
+    listsRelId = {}
+    for key in _THALWEG_KEYS:
+        values = np.concatenate(accumulator[key])[order]
+        listsRelId[key] = np.split(values, bounds)
+    return listsRelId
+
+
+def _saveThalwegRelId(accumulator, dem, rowStart, colStart, rasterAttributes, countArray,
+                      relId, pathParameters, thalwegParameters):
+    """Compute and save the thalweg of one release area with flowPath.Path.
+
+    Parameters
+    -----------
+    accumulator: dict
+        accumulated thalweg values of the release area
+    dem: numpy array
+        digital elevation model
+    rowStart, colStart: int
+        indices of the last startcell of the release area
+    rasterAttributes: dict
+        information about the input rasters
+    countArray: numpy array
+        cell counts of the chunk
+    relId: float
+        id of the release area
+    pathParameters: SimpleNamespace
+        alpha, exp and max_z_delta of the last startcell of the release area
+    thalwegParameters: dict
+        thalweg settings (from .ini file)
+    """
+    listsRelId = _accumulatorToGenerationLists(accumulator)
+    path = Path(dem, rowStart, colStart, None, rasterAttributes, countArray, relId,
+                listsRelId, pathParameters)
+    path.calcAndSaveThalwegData(thalwegParameters)
+
+
 def calculationNumba(args):
     """Numba drop-in for flowCore.calculation(): same args, same 14-element return.
 
@@ -514,6 +673,10 @@ def calculationNumba(args):
     the compiled kernel in double precision (reproducing the Python engine);
     variable alpha / max_z / exponent are resolved per release pixel (constant
     along each path), matching flowCore.calculation(). Output rasters are float32.
+
+    With calcGeneration the kernel computes generation-wise. Thalwegs are supported
+    for one thalweg per release area with thalwegSaveRam (flowPath.Path is used as in
+    the Python engine); other thalweg settings raise a ValueError.
     """
     dem_in = args[0]
     release = args[2]
@@ -538,6 +701,23 @@ def calculationNumba(args):
 
     forestArray = args[13] if forestBool else None
     forestParams = args[14] if forestBool else None
+    relIdArray = args[16]["relIdArray"]
+    calcGeneration = bool(args[17])
+    calcThalweg = bool(args[18])
+    thalwegParameters = args[19]
+
+    # as in flowCore.calculation(), thalwegs are only computed generation-wise
+    saveThalweg = calcThalweg and calcGeneration
+    if saveThalweg:
+        if not (thalwegParameters["calcRelID"] and thalwegParameters["thalwegSaveRam"]):
+            message = ("The numba engine only computes thalwegs with thalwegReleaseArea = True "
+                       "and thalwegSaveRam = True")
+            log.error(message)
+            raise ValueError(message)
+        if relIdArray is None:
+            message = "A release id raster is required to compute thalwegs per release area"
+            log.error(message)
+            raise ValueError(message)
     (fmCode, forestInteraction, maxFr, minFr, noFrZ, maxDe, minDe, noDeZ,
      detrainBool, layerRel, skipForestDist) = _forest_scalars(forestBool, forestParams)
 
@@ -553,7 +733,7 @@ def calculationNumba(args):
     rel[rel < 0] = 0
     rel[rel == nodata] = 0
     rel[rel > 0] = 1
-    row_list, col_list = get_start_idx(dem, rel)
+    row_list, col_list = get_start_idx(dem, rel, relIdArray, calcThalweg)
 
     ds_cellsize = (_DS * cellsize).astype(np.float64)
     distance = (_DS_TANBETA * cellsize).astype(np.float64)
@@ -564,7 +744,7 @@ def calculationNumba(args):
     # runs while guaranteeing a path is never silently truncated. (Peak queue depth
     # observed on a 5 m long-runout tile was ~4k, well under the 131072 start.)
     MAXP = 8
-    MAXQ = 1 << 17  # 131072
+    MAXQ = _INITIAL_QUEUE_SIZE
     while True:
         # output arrays — dtypes/init identical to flowCore.calculation()
         zDeltaArray = np.zeros((H, W), dtype=np.float32)
@@ -600,6 +780,15 @@ def calculationNumba(args):
         q_pmd3d = np.empty((MAXQ, MAXP), dtype=np.float64)
         modified_r = np.empty(MAXQ, dtype=np.int64)
         modified_c = np.empty(MAXQ, dtype=np.int64)
+        q_gen = np.empty(MAXQ, dtype=np.int64)
+        q_gamma = np.empty(MAXQ, dtype=np.float64)
+        if calcGeneration:
+            enqCount = np.zeros((H, W), dtype=np.int32)
+        else:
+            enqCount = np.zeros((1, 1), dtype=np.int32)
+        qValues = {"row": q_r, "col": q_c, "flux": q_flux, "zdelta": q_zdelta,
+                   "gamma": q_gamma, "travelLengthMax": q_mindist}
+        accumulator = _newThalwegAccumulator()
 
         overflow = False
         for k in range(len(row_list)):
@@ -636,10 +825,25 @@ def calculationNumba(args):
                         q_r, q_c, q_zdelta, q_flux, q_is_start, q_first_parent_start,
                         q_mindist, q_mindist3d, q_fic, q_isforest,
                         q_n_parents, q_pdir, q_pzd, q_pmd, q_pmd3d,
-                        modified_r, modified_c)
+                        modified_r, modified_c,
+                        calcGeneration, enqCount, q_gen, q_gamma)
             if qt < 0:  # queue overflow -> grow workspace and re-run the whole chunk
                 overflow = True
                 break
+
+            # qt == 0: startcell skipped (nodata / raster edge), as in flowCore.calculation()
+            # no thalweg is saved for it, also if it is the last startcell of its release area
+            if saveThalweg and qt > 0:
+                _appendStartCellToAccumulator(accumulator, qt, q_gen, qValues)
+                relId = relIdArray[rIdx, cIdx]
+                lastStartcell = k + 1 >= len(row_list)
+                if lastStartcell or relId != relIdArray[row_list[k + 1], col_list[k + 1]]:
+                    pathParameters = SimpleNamespace(alpha=alpha, exp=exp, max_z_delta=max_z)
+                    _saveThalwegRelId(accumulator, dem_in, row_list[k], col_list[k],
+                                      rasterAttributes, countArray, relId, pathParameters,
+                                      thalwegParameters)
+                    log.info(f"Finished computing thalweg of PRA with ID {relId}")
+                    accumulator = _newThalwegAccumulator()
 
         if not overflow:
             break
