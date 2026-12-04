@@ -312,15 +312,16 @@ def run(optTuple):
     release_list = split_release(release, nChunks, relIdArray, calcThalweg)
 
     # select compute engine: "numba" JIT kernel, else the default Python (Cell) path.
-    # numba does not (yet) implement infra/back-calculation, previewMode or the
-    # release-id (relIdPolygon/relIdCount) outputs, so fall back to the Python
-    # engine when any of those are active.
+    # fall back to the Python engine for settings the numba engine does not implement
     engine = optTuple[2].get("engine", "python")
     calcFunc = calculation
     if engine == "numba":
-        if infraBool or previewMode or relIdBool:
-            log.warning("engine=numba does not support infra/previewMode/relId outputs — "
-                        "falling back to the Python engine for this run")
+        unsupported = getNumbaUnsupportedSettings(
+            infraBool, previewMode, outputs, calcThalweg, thalwegParameters
+        )
+        if len(unsupported) > 0:
+            log.warning("engine=numba does not support %s — falling back to the Python engine "
+                        "for this run" % ", ".join(unsupported))
         else:
             try:
                 from avaframe.com4FlowPy.flowCoreNumba import calculationNumba
@@ -1492,6 +1493,43 @@ def reverseTopology(topologyDict):
             reverseGraph[child].append(parentNode)
 
     return reverseGraph
+
+
+def getNumbaUnsupportedSettings(infraBool, previewMode, outputs, calcThalweg, thalwegParameters):
+    """
+    list the settings of a run that are not implemented in the numba engine
+
+    Parameters
+    -----------
+    infraBool: bool
+        flag if infrastructure/back-calculation is computed
+    previewMode: bool
+        flag if the preview mode is used
+    outputs: list
+        names of the output layers
+    calcThalweg: bool
+        flag if thalwegs are computed
+    thalwegParameters: dict
+        thalweg settings (calcRelID and thalwegSaveRam are required if calcThalweg)
+
+    Returns
+    -----------
+    unsupported: list
+        names of the not supported settings (empty if the numba engine can be used)
+    """
+    unsupported = []
+    if infraBool:
+        unsupported.append("infra")
+    if previewMode:
+        unsupported.append("previewMode")
+    if "relIdPolygon" in outputs or "relIdCount" in outputs:
+        unsupported.append("relIdPolygon/relIdCount outputs")
+    if calcThalweg:
+        if not thalwegParameters["calcRelID"]:
+            unsupported.append("thalwegReleaseArea = False")
+        if not thalwegParameters["thalwegSaveRam"]:
+            unsupported.append("thalwegSaveRam = False")
+    return unsupported
 
 
 def mergeGenerationLists(accumulatedLists, newLists):

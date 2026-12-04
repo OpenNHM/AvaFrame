@@ -81,6 +81,7 @@ In order to use the *numba engine* you have to select it in the ``avaframe/com4F
 
 .. Note::
   - currently not all implemented functionalities are also available in the *numba engine* - if you use the options ``infra = True``, ``previewMode=True`` or define ``relIDCount`` or ``relIdPolygon`` in the list of desired model outputs ``outputFiles`` in the cfg, the model will fall back to the python engine, even if ``engine = numba`` is specified.
+  - ``calcGeneration = True`` is supported. Thalwegs (``calcThalweg = True``) are computed with the *numba engine* for one thalweg per release area that is saved RAM-efficiently (``thalwegReleaseArea = True`` and ``thalwegSaveRam = True``); with ``thalwegReleaseArea = False`` or ``thalwegSaveRam = False`` the model falls back to the python engine.
   - All other cases (e.g. ``forest = True`` with all available ``forestModule`` options and ``forestInteraction = True``) are supported at this point.
 
 Configuration

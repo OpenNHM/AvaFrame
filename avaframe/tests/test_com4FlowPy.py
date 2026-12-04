@@ -2021,3 +2021,34 @@ def test_split_release_thalweg_balancesChunkSizes():
     assert 5 in counts
 
 
+def test_getNumbaUnsupportedSettings():
+    """ test which settings make a run with engine = numba fall back to the python engine """
+    outputs = ["zDelta", "cellCounts"]
+    thalwegSaveRam = {"calcRelID": True, "thalwegSaveRam": True}
+
+    # supported: default run, generation-wise run, thalweg per release area with thalwegSaveRam
+    assert flowCore.getNumbaUnsupportedSettings(False, False, outputs, False, {"thalwegSaveRam": False}) == []
+    assert flowCore.getNumbaUnsupportedSettings(False, False, outputs, True, thalwegSaveRam) == []
+
+    assert flowCore.getNumbaUnsupportedSettings(True, False, outputs, False, {}) == ["infra"]
+    assert flowCore.getNumbaUnsupportedSettings(False, True, outputs, False, {}) == ["previewMode"]
+    for relIdOutput in ["relIdPolygon", "relIdCount"]:
+        unsupported = flowCore.getNumbaUnsupportedSettings(False, False, outputs + [relIdOutput], False, {})
+        assert unsupported == ["relIdPolygon/relIdCount outputs"]
+
+    unsupported = flowCore.getNumbaUnsupportedSettings(
+        False, False, outputs, True, {"calcRelID": False, "thalwegSaveRam": True}
+    )
+    assert unsupported == ["thalwegReleaseArea = False"]
+    unsupported = flowCore.getNumbaUnsupportedSettings(
+        False, False, outputs, True, {"calcRelID": True, "thalwegSaveRam": False}
+    )
+    assert unsupported == ["thalwegSaveRam = False"]
+
+    # several unsupported settings are all reported
+    unsupported = flowCore.getNumbaUnsupportedSettings(
+        True, True, outputs + ["relIdCount"], True, {"calcRelID": False, "thalwegSaveRam": False}
+    )
+    assert len(unsupported) == 5
+
+
