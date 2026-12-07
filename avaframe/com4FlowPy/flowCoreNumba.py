@@ -38,7 +38,7 @@ from types import SimpleNamespace
 import numpy as np
 from numba import njit
 
-from avaframe.com4FlowPy.flowCore import get_start_idx
+from avaframe.com4FlowPy.flowCore import get_start_idx, removeInvalidStartCells
 from avaframe.com4FlowPy.flowPath import Path
 
 log = logging.getLogger(__name__)
@@ -734,6 +734,9 @@ def calculationNumba(args):
     rel[rel == nodata] = 0
     rel[rel > 0] = 1
     row_list, col_list = get_start_idx(dem, rel, relIdArray, calcThalweg)
+    # start cells at the DEM edge or next to nodata are removed here (and not skipped inside the loop),
+    # so that the thalweg of a release area is saved correctly (see flowCore.removeInvalidStartCells)
+    row_list, col_list = removeInvalidStartCells(dem, row_list, col_list, nodata)
 
     ds_cellsize = (_DS * cellsize).astype(np.float64)
     distance = (_DS_TANBETA * cellsize).astype(np.float64)
@@ -831,8 +834,8 @@ def calculationNumba(args):
                 overflow = True
                 break
 
-            # qt == 0: startcell skipped (nodata / raster edge), as in flowCore.calculation()
-            # no thalweg is saved for it, also if it is the last startcell of its release area
+            # qt == 0 (startcell at raster edge / next to nodata) does not occur here:
+            # such startcells were removed by removeInvalidStartCells
             if saveThalweg and qt > 0:
                 _appendStartCellToAccumulator(accumulator, qt, q_gen, qValues)
                 relId = relIdArray[rIdx, cIdx]
