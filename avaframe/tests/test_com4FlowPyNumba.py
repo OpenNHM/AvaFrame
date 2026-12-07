@@ -318,13 +318,20 @@ def test_numba_matches_python_thalweg_nodataInPath(tmp_path):
 
 
 def test_numba_matches_python_thalweg_lastStartcellSkipped(tmp_path):
-    """The last startcell of release area 2 is skipped (nodata neighbour): as in the
-    Python engine no thalweg is saved for area 2 and its cells are added to area 1."""
+    """The last startcell of release area 2 has a nodata neighbour and is not computed:
+    the thalweg of area 2 is still saved on its own and not merged into area 1."""
     dem = _make_dem()
     dem[3, 9] = -9999
     pra, relId = _releaseAreas(dem, _TWO_AREAS)
     thalwegs = _compareThalweg(_runThalweg(tmp_path, dem, pra, relId))
-    assert list(thalwegs) == ["thalwegData_CoF_1.pickle"]
+    assert list(thalwegs) == ["thalwegData_CoF_1.pickle", "thalwegData_CoF_2.pickle"]
+    # each thalweg starts in its own release area (a merged thalweg would start in between);
+    # thalweg cols include the column offset of the tile extent
+    colOffset = 5
+    for name, (_, cols) in (("thalwegData_CoF_1.pickle", _TWO_AREAS[1]),
+                            ("thalwegData_CoF_2.pickle", _TWO_AREAS[2])):
+        startCol = thalwegs[name]["col"][0] - colOffset
+        assert cols.start <= startCol <= cols.stop - 1, name
 
 
 def test_numba_matches_python_thalweg_queueGrowth(tmp_path, monkeypatch):
