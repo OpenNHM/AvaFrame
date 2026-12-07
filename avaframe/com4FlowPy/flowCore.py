@@ -68,6 +68,48 @@ def get_start_idx(dem, release, relIdArray=None, calcThalweg=False):
     return row_list, col_list
 
 
+def removeInvalidStartCells(dem, row_list, col_list, nodata):
+    """Remove start cells that can not be computed: cells on the edge of the (tile) DEM
+    and cells with a nodata value in their 3x3 neighbourhood. The order of the remaining
+    start cells is kept.
+
+    Parameters
+    -----------
+    dem: numpy array
+        Digital Elevation Model
+    row_list: list
+        Row indices of the start cells (sorted)
+    col_list: list
+        Column indices of the start cells (sorted)
+    nodata: float
+        nodata value of the DEM
+
+    Returns
+    -----------
+    validRows: list
+        Row indices of the start cells that can be computed
+    validCols: list
+        Column indices of the start cells that can be computed
+    """
+    nRows, nCols = dem.shape
+    validRows = []
+    validCols = []
+    for row, col in zip(row_list, col_list):
+        # 3x3 neighbourhood has to lie completely inside the DEM
+        if row < 1 or col < 1 or row > nRows - 2 or col > nCols - 2:
+            continue
+        if nodata in dem[row - 1: row + 2, col - 1: col + 2]:
+            continue
+        validRows.append(row)
+        validCols.append(col)
+
+    nRemoved = len(row_list) - len(validRows)
+    if nRemoved > 0:
+        log.debug(f"{nRemoved} start cell(s) at the DEM edge or next to nodata cells are not computed")
+
+    return validRows, validCols
+
+
 def split_release(release, pieces, relIdArray, calcThalweg):
     """Split the release layer in several tiles. The area is determined by
     the number of release pixels in it, so that every tile has the same amount
@@ -683,6 +725,9 @@ def calculation(args):
     # Core
     # NOTE-TODO: row_list, col_list are tuples - rethink variable naming
     row_list, col_list = get_start_idx(dem, release, relIdArray, calcThalweg)
+    # start cells at the DEM edge or next to nodata are removed here (and not skipped inside the loop),
+    # so that the thalweg of a release area is saved correctly (see removeInvalidStartCells)
+    row_list, col_list = removeInvalidStartCells(dem, row_list, col_list, nodata)
 
     generationListRelId = []
     colListRelId = []
@@ -694,8 +739,6 @@ def calculation(args):
     startcell_idx = 0
     if calcThalweg:
         timeThalweg = 0.0
-        nextRowIdx = row_list[0]
-        nextColIdx = col_list[0]
     while startcell_idx < len(row_list):
         if infraBool:
             # if infraBool - here we initialize a directed graph structure
@@ -725,10 +768,6 @@ def calculation(args):
                 exp = varExponentArray[row_idx, col_idx]
             else:
                 exp = args[4]
-
-        if (nodata in dem_ng) or np.size(dem_ng) < 9:
-            startcell_idx += 1
-            continue
 
         if relIdBool:
             startcellId = relIdArray[row_idx, col_idx]
@@ -1013,15 +1052,14 @@ def calculation(args):
                     # merge the generationLists within one release Id
                     generationListRelId = mergeGenerationLists(generationListRelId, genList)
 
-                # check if the next startcell has the same startcellId
-                if startcell_idx + 1 < len(row_list):
-                    nextRowIdx = row_list[startcell_idx + 1]
-                    nextColIdx = col_list[startcell_idx + 1]
-                    lastStartcell = False
-                else:
-                    # if this was the last startcell, we also want to compute the thalweg!
-                    lastStartcell = True
-                if startcellId != relIdArray[nextRowIdx, nextColIdx] or lastStartcell:
+                # compute the thalweg if this was the last startcell of the release area:
+                # i.e. the next startcell has another startcellId, or this was the last startcell
+                lastStartcell = startcell_idx + 1 >= len(row_list)
+                if (
+                        lastStartcell
+                        or startcellId
+                        != relIdArray[row_list[startcell_idx + 1], col_list[startcell_idx + 1]]
+                ):
                     log.info(f"Finished computing PRA with ID {startcellId}. Start computing its thalweg!")
                     timeThawlegStart = time.time()
                     if thalwegParameters["thalwegSaveRam"]:
@@ -1278,6 +1316,7 @@ def calculation(args):
             # the row_list, col_list variables containing the release cells that should be processed
             release[zDeltaArray > 0] = 0
             row_list, col_list = get_start_idx(dem, release, relIdArray, calcThalweg)
+            row_list, col_list = removeInvalidStartCells(dem, row_list, col_list, nodata)
 
         if "zDeltaSum" in outputs:
             zDeltaPathList.append(zDeltaPathArray)

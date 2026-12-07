@@ -1888,6 +1888,107 @@ def test_get_start_idx_relIdArrayProvidedButCalcThalwegFalse():
     assert actualOrder == expectedOrder
 
 
+def test_removeInvalidStartCells():
+    """ test that start cells at the DEM edge or with nodata in their 3x3 neighbourhood are removed
+    and that the order of the remaining start cells is kept
+    """
+    nodata = -9999
+    dem = np.ones((5, 5)) * 100.0
+    dem[2, 3] = nodata
+
+    startCells = [(3, 1), (1, 2), (0, 2), (1, 1), (4, 1), (2, 0), (1, 4), (3, 2)]
+    rowList, colList = zip(*startCells)
+
+    validRows, validCols = flowCore.removeInvalidStartCells(dem, rowList, colList, nodata)
+
+    # (0, 2), (4, 1), (2, 0), (1, 4) are at the edge; (1, 2), (3, 2) are next to the nodata cell (2, 3)
+    assert list(zip(validRows, validCols)) == [(3, 1), (1, 1)]
+
+    # no start cells
+    validRows, validCols = flowCore.removeInvalidStartCells(dem, [], [], nodata)
+    assert validRows == [] and validCols == []
+
+
+def test_calculation_thalwegReleaseArea_lastStartcellNextToNodata(tmp_path):
+    """ regression test: if the last start cell of a release area has nodata in its neighbourhood,
+    the thalweg of this release area must still be saved on its own and not be merged into the
+    thalweg of the next release area
+    """
+    nodata = -9999
+    cellsize = 10
+    nRows, nCols = 30, 30
+    # inclined plane (small cross slope, so the start cells have a unique altitude order)
+    dem = 500.0 - 8.0 * np.arange(nRows)[:, None] - 0.01 * np.arange(nCols)[None, :]
+    relIdArray = np.zeros((nRows, nCols))
+    relIdArray[3:5, 3:6] = 2  # computed first (start cells are sorted by release Id, descending)
+    relIdArray[3:5, 20:23] = 1
+    # the last (lowest) start cell of release area 2 is (4, 5) -> nodata in its neighbourhood
+    dem[5, 6] = nodata
+    release = (relIdArray > 0).astype(float)
+
+    rasterAttributes = {
+        "cellsize": cellsize,
+        "nodata": nodata,
+        "nrows": nRows,
+        "ncols": nCols,
+        "xllcenter": 0,
+        "yllcenter": 0,
+        "extentTile": ((0, nRows), (0, nCols)),
+    }
+    variableParameters = {
+        "varUmaxBool": False,
+        "varUmaxArray": None,
+        "varAlphaBool": False,
+        "varAlphaArray": None,
+        "varExponentBool": False,
+        "varExponentArray": None,
+    }
+    thalwegParameters = {
+        "thalwegDir": tmp_path,
+        "thalwegCenterOf": "['flux']",
+        "thalwegVariables": "['x', 'y']",
+        "calcRelID": True,
+        "thalwegSaveRam": True,
+        "videoRelId": "",
+        "videoDataVariable": "z_delta",
+    }
+    args = [
+        dem,
+        None,
+        release,
+        20,
+        8,
+        3e-4,
+        270,
+        rasterAttributes,
+        False,
+        False,
+        variableParameters,
+        False,
+        False,
+        None,
+        None,
+        ["zDelta"],
+        {"relIdBool": True, "relIdArray": relIdArray},
+        True,
+        True,
+        thalwegParameters,
+    ]
+    flowCore.calculation(args)
+
+    # one thalweg file per release area
+    savedFiles = sorted(f.name for f in tmp_path.glob("thalwegData_CoF_*.pickle"))
+    assert savedFiles == ["thalwegData_CoF_1.pickle", "thalwegData_CoF_2.pickle"]
+
+    # each thalweg stays at its own release area (no merged thalweg in between)
+    with open(tmp_path / "thalwegData_CoF_2.pickle", "rb") as f:
+        thalweg2 = pickle.load(f)
+    with open(tmp_path / "thalwegData_CoF_1.pickle", "rb") as f:
+        thalweg1 = pickle.load(f)
+    assert np.all(thalweg2["col"] < 10)
+    assert np.all(thalweg1["col"] > 15)
+
+
 def test_split_release_evenSplit_byPixelCount():
     """ test the default (non-thalweg) branch: release cells split roughly evenly
     by cumulative pixel count into `pieces` chunks
