@@ -6,10 +6,14 @@ Verifies that the numba engine (engine = numba) reproduces the reference Python
 synthetic terrain (no flat-terrain routing ties, which are numerically
 knife-edge in both engines).
 """
+import logging
+import pickle
+
 import numpy as np
 import pytest
 
 import avaframe.com4FlowPy.flowCore as flowCore
+import avaframe.com4FlowPy.splitAndMerge as SPAM
 
 # the whole module is skipped if the optional 'numba' dependency is absent
 pytest.importorskip("numba")
@@ -32,19 +36,25 @@ def _default_var():
     }
 
 
+_OUTPUTS = ["zDelta", "flux", "cellCounts", "zDeltaSum", "fpTravelAngleMax",
+            "fpTravelAngleMin", "slTravelAngle", "travelLengthMax",
+            "travelLengthMin", "routFluxSum", "depFluxSum"]
+_RELID_OUTPUTS = _OUTPUTS + ["relIdPolygon", "relIdCount"]
+
+
 def _args(dem, pra, *, alpha=25.0, forestBool=False, forestParams=None,
           forestArray=None, varParams=None, outputs=None, calcGeneration=False,
           relIdArray=None, thalwegDir=None):
     """Argument list of flowCore.calculation(); a thalweg per release area
-    (thalwegSaveRam) is computed if relIdArray and thalwegDir are provided."""
+    (thalwegSaveRam) is computed if relIdArray and thalwegDir are provided.
+    The release ids are used (relIdBool) for thalwegs and the relId outputs."""
     if varParams is None:
         varParams = _default_var()
     if outputs is None:
-        outputs = ["zDelta", "flux", "cellCounts", "zDeltaSum", "fpTravelAngleMax",
-                   "fpTravelAngleMin", "slTravelAngle", "travelLengthMax",
-                   "travelLengthMin", "routFluxSum", "depFluxSum"]
+        outputs = _OUTPUTS
     calcThalweg = thalwegDir is not None
-    relOutputParams = {"relIdBool": calcThalweg, "relIdArray": relIdArray,
+    relIdBool = calcThalweg or "relIdPolygon" in outputs or "relIdCount" in outputs
+    relOutputParams = {"relIdBool": relIdBool, "relIdArray": relIdArray,
                        "relVolBool": False, "relVolArray": None}
     rasterAttributes = {"cellsize": 10.0, "nodata": -9999, "nrows": dem.shape[0],
                         "ncols": dem.shape[1], "xllcenter": 1000.0, "yllcenter": 2000.0,
@@ -84,26 +94,12 @@ def _pra(dem):
     return pra
 
 
-# With calcGeneration = False the Python engine merges a child into any cell already
-# in the path, also if that cell was processed before (cellIndex in
-# flowCore.calculation() is never cleared), so its flux is not routed on. The numba
-# kernel re-enqueues such a cell. travelLengthMax, fpTravelAngleMin, routFluxSum and
-# depFluxSum therefore differ; strict, so the marker has to go once the engines agree.
-_xfailNoGenerationDedup = pytest.mark.xfail(
-    reason="python engine (calcGeneration=False) does not re-route flux sent to "
-           "already processed cells, the numba engine does",
-    strict=True,
-)
-
-
-@_xfailNoGenerationDedup
 def test_numba_matches_python_noforest():
     dem = _make_dem()
     args = _args(dem, _pra(dem))
     _compare(flowCore.calculation(args), flowCoreNumba.calculationNumba(args))
 
 
-@_xfailNoGenerationDedup
 def test_numba_matches_python_forestFriction():
     dem = _make_dem()
     forest = np.zeros_like(dem)
@@ -120,7 +116,6 @@ def test_numba_matches_python_forestFriction():
         "forestInteraction array mismatch"
 
 
-@_xfailNoGenerationDedup
 def test_numba_matches_python_forestDetrainment():
     dem = _make_dem()
     forest = np.zeros_like(dem)
@@ -136,7 +131,6 @@ def test_numba_matches_python_forestDetrainment():
     assert np.array_equal(np.asarray(py[13], float), np.asarray(nb[13], float))
 
 
-@_xfailNoGenerationDedup
 def test_numba_matches_python_variableAlphaUmax():
     dem = _make_dem()
     var = _default_var()
@@ -233,22 +227,24 @@ def test_numba_matches_python_generation_differsFromNoGeneration():
     assert not np.array_equal(noGen[10], gen[10])
 
 
-def test_numba_matches_python_generation_multipleRelease():
+@pytest.mark.parametrize("calcGeneration", [True, False])
+def test_numba_matches_python_multipleRelease(calcGeneration):
     dem = _make_dem()
     pra, _ = _releaseAreas(dem, _TWO_AREAS)
-    args = _args(dem, pra, calcGeneration=True)
+    args = _args(dem, pra, calcGeneration=calcGeneration)
     py = flowCore.calculation(args)
     _compare(py, flowCoreNumba.calculationNumba(args))
     # overlapping paths: cells reached from several startcells
     assert py[2].max() > 1
 
 
-def test_numba_matches_python_generation_forestFriction():
+@pytest.mark.parametrize("calcGeneration", [True, False])
+def test_numba_matches_python_multipleRelease_forestFriction(calcGeneration):
     dem = _make_dem()
     forest = np.zeros_like(dem)
     forest[10:20, :] = 0.6
     pra, _ = _releaseAreas(dem, _TWO_AREAS)
-    args = _args(dem, pra, calcGeneration=True, forestBool=True,
+    args = _args(dem, pra, calcGeneration=calcGeneration, forestBool=True,
                  forestParams=_FOREST_FRICTION, forestArray=forest)
     py = flowCore.calculation(args)
     nb = flowCoreNumba.calculationNumba(args)
@@ -257,10 +253,11 @@ def test_numba_matches_python_generation_forestFriction():
     assert py[13].max() > 0
 
 
-def test_numba_matches_python_generation_variableParams():
+@pytest.mark.parametrize("calcGeneration", [True, False])
+def test_numba_matches_python_multipleRelease_variableParams(calcGeneration):
     dem = _make_dem()
     pra, _ = _releaseAreas(dem, _TWO_AREAS)
-    args = _args(dem, pra, calcGeneration=True, varParams=_variableParams(dem))
+    args = _args(dem, pra, calcGeneration=calcGeneration, varParams=_variableParams(dem))
     _compare(flowCore.calculation(args), flowCoreNumba.calculationNumba(args))
 
 
@@ -353,3 +350,148 @@ def test_calculationNumba_thalwegUnsupportedSettings(tmp_path):
     with pytest.raises(ValueError, match="thalwegSaveRam"):
         flowCoreNumba.calculationNumba(args)
 
+
+
+# ---------------------------------------------------------------------------
+# relIdPolygon / relIdCount outputs
+# ---------------------------------------------------------------------------
+
+# three release areas with overlapping paths
+_THREE_AREAS = {1: (slice(1, 3), slice(19, 22)), 2: (slice(1, 3), slice(6, 9)),
+                3: (slice(1, 4), slice(12, 16))}
+
+
+def _compareRelIdDict(py, nb):
+    """The release id dictionaries (res[12]) of both engines are identical, including the
+    order of the cells (it defines the order of the cells in the polygons); returns the
+    dictionary of the numba engine."""
+    dictPy, dictNb = py[12], nb[12]
+    assert isinstance(dictNb, dict)
+    assert [(int(row), int(col)) for row, col in dictPy] == list(dictNb)
+    for (row, col), idsPy in dictPy.items():
+        idsNb = dictNb[(int(row), int(col))]
+        assert idsNb.dtype == idsPy.dtype, (row, col)
+        assert np.array_equal(idsPy, idsNb), (row, col)
+    return dictNb
+
+
+@pytest.mark.parametrize("calcGeneration", [True, False])
+def test_numba_matches_python_relIdDict(calcGeneration):
+    dem = _make_dem()
+    pra, relId = _releaseAreas(dem, _THREE_AREAS)
+    args = _args(dem, pra, calcGeneration=calcGeneration, relIdArray=relId,
+                 outputs=_RELID_OUTPUTS)
+    py = flowCore.calculation(args)
+    nb = flowCoreNumba.calculationNumba(args)
+    dictNb = _compareRelIdDict(py, nb)
+    # every processed cell is in the dictionary, also cells reached from several areas
+    assert len(dictNb) == (nb[2] > 0).sum()
+    assert max(len(ids) for ids in dictNb.values()) == 3
+    _compare(py, nb)
+
+
+def test_numba_matches_python_relIdDict_intReleaseIds():
+    """The dtype of the release id raster is kept (here int32)."""
+    dem = _make_dem()
+    pra, relId = _releaseAreas(dem, _THREE_AREAS)
+    args = _args(dem, pra, calcGeneration=True, relIdArray=relId.astype(np.int32),
+                 outputs=_RELID_OUTPUTS)
+    dictNb = _compareRelIdDict(flowCore.calculation(args), flowCoreNumba.calculationNumba(args))
+    assert all(ids.dtype == np.int32 for ids in dictNb.values())
+
+
+def test_numba_matches_python_relIdDict_variableParamsForest():
+    dem = _make_dem()
+    forest = np.zeros_like(dem)
+    forest[10:20, :] = 0.6
+    pra, relId = _releaseAreas(dem, _THREE_AREAS)
+    args = _args(dem, pra, calcGeneration=True, relIdArray=relId, outputs=_RELID_OUTPUTS,
+                 varParams=_variableParams(dem), forestBool=True,
+                 forestParams=_FOREST_FRICTION, forestArray=forest)
+    _compareRelIdDict(flowCore.calculation(args), flowCoreNumba.calculationNumba(args))
+
+
+def test_numba_matches_python_relIdDict_thalweg(tmp_path):
+    """With thalwegs the startcells are sorted by release id instead of altitude."""
+    dem = _make_dem()
+    pra, relId = _releaseAreas(dem, _THREE_AREAS)
+    results = _runThalweg(tmp_path, dem, pra, relId, outputs=_RELID_OUTPUTS)
+    thalwegs = _compareThalweg(results)
+    assert len(thalwegs) == 3
+    _compareRelIdDict(results["python"][0], results["numba"][0])
+
+
+def test_numba_matches_python_relIdDict_queueGrowth(monkeypatch):
+    """A queue overflow re-runs the chunk; the release id dictionary is not affected."""
+    monkeypatch.setattr(flowCoreNumba, "_INITIAL_QUEUE_SIZE", 8)
+    dem = _make_dem()
+    pra, relId = _releaseAreas(dem, _THREE_AREAS)
+    args = _args(dem, pra, calcGeneration=True, relIdArray=relId, outputs=_RELID_OUTPUTS)
+    dictNb = _compareRelIdDict(flowCore.calculation(args), flowCoreNumba.calculationNumba(args))
+    assert len(dictNb) > 8
+
+
+def test_calculationNumba_relIdDictOnlyForRelIdOutputs(tmp_path):
+    dem = _make_dem()
+    pra, relId = _releaseAreas(dem, _TWO_AREAS)
+    # thalweg without relId outputs: no release id dictionary
+    args = _args(dem, pra, calcGeneration=True, relIdArray=relId, thalwegDir=tmp_path)
+    assert flowCoreNumba.calculationNumba(args)[12] is None
+    # relId outputs without release id raster
+    args = _args(dem, pra, outputs=_RELID_OUTPUTS)
+    with pytest.raises(ValueError, match="release id raster"):
+        flowCoreNumba.calculationNumba(args)
+
+
+def _runTile(tempDir, dem, pra, relId, engine, calcGeneration):
+    """Run flowCore.run() for one tile (in several chunks) with the relId outputs."""
+    tempDir.mkdir()
+    nRows, nCols = dem.shape
+    np.save(tempDir / "dem_0_0.npy", dem)
+    np.save(tempDir / "init_0_0.npy", pra.astype(np.float64))
+    np.save(tempDir / "relId_0_0.npy", relId)
+    for name, obj in (("ext_0_0", ((0, nRows), (0, nCols))), ("nTiles", (0, 0)),
+                      ("extentLarge", (nRows, nCols))):
+        with open(tempDir / name, "wb") as file:
+            pickle.dump(obj, file)
+    modelParameters = {
+        "alpha": 25.0, "exp": 8, "flux_threshold": 3e-4, "max_z": 270,
+        "infraBool": False, "forestBool": False, "forestInteraction": False,
+        "varUmaxBool": False, "varAlphaBool": False, "varExponentBool": False,
+        "fluxDistOldVersionBool": False, "outputRelIdBool": True, "previewMode": False,
+        "calcGeneration": calcGeneration, "calcThalweg": False, "engine": engine,
+    }
+    modelPaths = {"tempDir": tempDir, "outputFileList": _RELID_OUTPUTS}
+    rasterAttributes = {"cellsize": 10.0, "nodata": -9999, "nrows": nRows, "ncols": nCols,
+                        "xllcenter": 1000.0, "yllcenter": 2000.0}
+    MPOptions = {"nCPU": 1, "procPerCPU": 1, "maxChunks": 500, "chunkSize": 5}
+    flowCore.run((0, 0, modelParameters, modelPaths, rasterAttributes, None, MPOptions))
+
+
+@pytest.mark.parametrize("calcGeneration", [True, False])
+def test_numba_matches_python_relIdPolygon_relIdCount(tmp_path, caplog, calcGeneration):
+    """flowCore.run() uses the numba engine with the relId outputs; the polygons (written
+    as in com4FlowPy) and the relIdCount raster are identical to the python engine."""
+    caplog.set_level(logging.INFO, logger="avaframe.com4FlowPy.flowCore")
+    dem = _make_dem()
+    pra, relId = _releaseAreas(dem, _THREE_AREAS)
+    header = {"cellsize": 10.0, "xllcenter": 1000.0, "yllcenter": 2000.0, "crs": "EPSG:31287"}
+    geojson = {}
+    countRelId = {}
+    for engine in ("python", "numba"):
+        tempDir = tmp_path / engine
+        caplog.clear()
+        _runTile(tempDir, dem, pra, relId, engine, calcGeneration)
+        assert f"Using {engine} compute engine" in caplog.text
+        # the release cells are computed in several chunks
+        assert "Multiprocessing starts, used Cores/Processes/Chunks: 1/1/4" in caplog.text
+
+        pathPolygons = SPAM.mergeDictToPolygon(tempDir, "res_startCellIdDict", header)
+        pathPolygons.to_file(tempDir / "pathPolygons.geojson", driver="GeoJSON")
+        geojson[engine] = (tempDir / "pathPolygons.geojson").read_text()
+        countRelId[engine] = SPAM.mergeDictToRaster(tempDir, "res_startCellIdDict")
+
+    assert geojson["numba"] == geojson["python"]
+    assert np.array_equal(countRelId["numba"], countRelId["python"])
+    assert '"PRA_id"' in geojson["numba"]
+    assert countRelId["numba"].max() == 3

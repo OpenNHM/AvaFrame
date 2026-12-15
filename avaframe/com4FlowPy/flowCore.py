@@ -1545,7 +1545,7 @@ def getNumbaUnsupportedSettings(infraBool, previewMode, outputs, calcThalweg, th
     previewMode: bool
         flag if the preview mode is used
     outputs: list
-        names of the output layers
+        names of the output layers (currently all outputs are supported)
     calcThalweg: bool
         flag if thalwegs are computed
     thalwegParameters: dict
@@ -1561,8 +1561,6 @@ def getNumbaUnsupportedSettings(infraBool, previewMode, outputs, calcThalweg, th
         unsupported.append("infra")
     if previewMode:
         unsupported.append("previewMode")
-    if "relIdPolygon" in outputs or "relIdCount" in outputs:
-        unsupported.append("relIdPolygon/relIdCount outputs")
     if calcThalweg:
         if not thalwegParameters["calcRelID"]:
             unsupported.append("thalwegReleaseArea = False")

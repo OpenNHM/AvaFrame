@@ -27,9 +27,13 @@ flowCore.calculation(), with the sums of the flux distribution in the order of
 np.sum, so that flux is reproduced in double precision. This allows to compute one
 thalweg per release area (thalwegReleaseArea and thalwegSaveRam) with flowPath.Path.
 
+For the relIdPolygon / relIdCount outputs the kernel reports the processed cells of
+every release pixel; they are collected into the same per-cell release id dictionary
+(startCellIdDict) as in flowCore.calculation().
+
 Paths NOT handled here fall back to the Python engine (see
-flowCore.getNumbaUnsupportedSettings()): infra / back-calculation, previewMode,
-relIdPolygon / relIdCount outputs and the other thalweg settings.
+flowCore.getNumbaUnsupportedSettings()): infra / back-calculation, previewMode
+and the other thalweg settings.
 """
 import logging
 import math
@@ -100,10 +104,12 @@ def _bfs_single(dem, forest, H, W, nodata, row_start, col_start,
                 pending_qidx, visited,
                 q_r, q_c, q_zdelta, q_flux, q_is_start, q_first_parent_start,
                 q_mindist, q_mindist3d, q_fic, q_isforest,
-                q_n_parents, q_pdir, q_pzd, q_pmd, q_pmd3d,
+                q_n_parents, q_pdir, q_ppos, q_pmd, q_pmd3d,
                 modified_r, modified_c,
                 # generation-wise computation (dummies when calcGeneration is False)
-                calcGeneration, enqCount, q_gen, q_gamma):
+                calcGeneration, enqCount, q_gen, q_gamma,
+                # number of distinct processed cells (output, 1 entry)
+                nVisitedOut):
     """Run the BFS for one release pixel, accumulating into the output arrays.
 
     With calcGeneration the BFS reproduces the generation-wise loop of
@@ -111,6 +117,10 @@ def _bfs_single(dem, forest, H, W, nodata, row_start, col_start,
     generation, the cell count follows the enqueue-count rule, and the queue arrays
     q_r, q_c, q_gen, q_flux, q_zdelta, q_gamma, q_mindist hold, for the entries
     [0, return value), the values of every processed cell in processing order.
+
+    After the BFS, modified_r and modified_c hold, for the entries [0, nVisitedOut[0]),
+    every distinct processed cell in the order of its first processing (used for
+    the relIdPolygon / relIdCount outputs).
     """
     if row_start < 1 or row_start >= H - 1 or col_start < 1 or col_start >= W - 1:
         return 0
@@ -139,7 +149,10 @@ def _bfs_single(dem, forest, H, W, nodata, row_start, col_start,
     q_fic[0] = start_isforest
     q_isforest[0] = start_isforest
     q_n_parents[0] = 0
-    pending_qidx[row_start, col_start] = 0
+    if calcGeneration:
+        pending_qidx[row_start, col_start] = 0
+    # else: as in flowCore.calculation(), the startcell is not in the index of the path
+    # cells (cellIndex), a child at the startcell position is a new cell of the path
     modified_r[0] = row_start
     modified_c[0] = col_start
     n_modified = 1
@@ -167,7 +180,10 @@ def _bfs_single(dem, forest, H, W, nodata, row_start, col_start,
                 countArray[r, c] += 1
             visited[r, c] = 1
         else:
-            pending_qidx[r, c] = -1
+            # the cell stays in the index (pending_qidx) after it is processed: as in
+            # flowCore.calculation() (cellIndex is never cleared), flux sent to it later is
+            # merged into it and not routed further, and a raised zDelta is read by its
+            # children that are not yet processed (parent zDelta is read via q_ppos)
 
             # first-visit count (once per distinct cell reached in this BFS)
             if visited[r, c] == 0:
@@ -255,7 +271,7 @@ def _bfs_single(dem, forest, H, W, nodata, row_start, col_start,
         else:
             for p in range(n_parents):
                 pdir = q_pdir[q_pos, p]
-                mw = q_pzd[q_pos, p]
+                mw = q_zdelta[q_ppos[q_pos, p]]  # current zDelta of the parent
                 no_flow[pdir] = 0.0
                 dx = (pdir % 3) - 1
                 dy = (pdir // 3) - 1
@@ -434,7 +450,7 @@ def _bfs_single(dem, forest, H, W, nodata, row_start, col_start,
                 np_i = q_n_parents[pq]
                 if np_i < q_pdir.shape[1]:
                     q_pdir[pq, np_i] = pdir_idx
-                    q_pzd[pq, np_i] = z_delta
+                    q_ppos[pq, np_i] = q_pos
                     q_pmd[pq, np_i] = min_distance
                     q_pmd3d[pq, np_i] = minDistXYZ
                     q_n_parents[pq] = np_i + 1
@@ -468,7 +484,7 @@ def _bfs_single(dem, forest, H, W, nodata, row_start, col_start,
                 q_fic[new_pos] = cif + fic
                 q_n_parents[new_pos] = 1
                 q_pdir[new_pos, 0] = pdir_idx
-                q_pzd[new_pos, 0] = z_delta
+                q_ppos[new_pos, 0] = q_pos
                 q_pmd[new_pos, 0] = min_distance
                 q_pmd3d[new_pos, 0] = minDistXYZ
                 pending_qidx[cr, cc] = new_pos
@@ -522,7 +538,11 @@ def _bfs_single(dem, forest, H, W, nodata, row_start, col_start,
             q_mindist[q_pos] = min_distance
 
     # finalize once per distinct cell: fold this path's max zDelta into zDeltaSum,
-    # then reset per-BFS workspace (zDeltaPath, visited, pending) via the modified list
+    # then reset per-BFS workspace (zDeltaPath, visited, pending) via the modified list.
+    # The modified list follows the (FIFO) queue, so the first entry of a cell is its
+    # first processing; the distinct cells are compacted in place to the front of the
+    # list (write index nVisited <= read index i)
+    nVisited = 0
     for i in range(n_modified):
         rr = modified_r[i]
         cc = modified_c[i]
@@ -530,9 +550,13 @@ def _bfs_single(dem, forest, H, W, nodata, row_start, col_start,
             zDeltaSumArray[rr, cc] += zDeltaPathArray[rr, cc]
             zDeltaPathArray[rr, cc] = 0.0
             visited[rr, cc] = 0
+            modified_r[nVisited] = rr
+            modified_c[nVisited] = cc
+            nVisited += 1
         pending_qidx[rr, cc] = -1
         if calcGeneration:
             enqCount[rr, cc] = 0
+    nVisitedOut[0] = nVisited
 
     return q_tail
 
@@ -666,6 +690,90 @@ def _saveThalwegRelId(accumulator, dem, rowStart, colStart, rasterAttributes, co
     path.calcAndSaveThalwegData(thalwegParameters)
 
 
+def _startcellRelIdCodes(relIdArray, rowList, colList):
+    """Return the sorted unique release ids of the startcells and, for every startcell,
+    the index of its release id in this array (code).
+
+    Parameters
+    -----------
+    relIdArray: numpy array
+        release ids
+    rowList, colList: list
+        indices of the startcells
+
+    Returns
+    -----------
+    relIdValues: numpy array
+        sorted unique release ids (dtype of relIdArray)
+    relIdCodes: numpy array
+        index into relIdValues for every startcell
+    """
+    if len(rowList) == 0:
+        return np.empty(0, dtype=relIdArray.dtype), np.empty(0, dtype=np.int64)
+    startcellIds = relIdArray[np.asarray(rowList, dtype=np.int64), np.asarray(colList, dtype=np.int64)]
+    relIdValues, relIdCodes = np.unique(startcellIds, return_inverse=True)
+    return relIdValues, relIdCodes.reshape(-1)
+
+
+def _newRelIdAccumulator(nCells):
+    """Return an empty accumulator for the release ids of the processed cells of a chunk.
+
+    mark holds, for every cell (flattened index), the code of the release id that was last
+    added for this cell, so that a (cell, release id) pair is not added again by the
+    following startcells of the same release area.
+    """
+    return {"mark": np.full(nCells, -1, dtype=np.int64), "cells": [], "codes": []}
+
+
+def _appendVisitedCellsToRelIdAccumulator(accumulator, visitedRows, visitedCols, nCols, relIdCode):
+    """Add the processed cells of one startcell (in the order of their first processing)
+    with the release id code of the startcell to the accumulator."""
+    cells = visitedRows * nCols + visitedCols
+    mark = accumulator["mark"]
+    cells = cells[mark[cells] != relIdCode]
+    mark[cells] = relIdCode
+    accumulator["cells"].append(cells)
+    accumulator["codes"].append(np.full(cells.size, relIdCode, dtype=np.int64))
+
+
+def _relIdAccumulatorToDict(accumulator, relIdValues, nCols):
+    """Convert the accumulator to the startCellIdDict of flowCore.calculation().
+
+    Returns
+    -----------
+    startCellIdDict: dict
+        key: (row, col) of every processed cell, value: sorted unique release ids of the
+        startcells whose path reaches this cell (dtype of the release id raster); the keys
+        are in the order of the first processing of the cells, as in flowCore.calculation()
+    """
+    startCellIdDict = {}
+    if len(accumulator["cells"]) == 0:
+        return startCellIdDict
+    cells = np.concatenate(accumulator["cells"])
+    codes = np.concatenate(accumulator["codes"])
+    if cells.size == 0:
+        return startCellIdDict
+
+    # the first occurrence of a cell is its first processing in the chunk
+    uniqueCells, firstOccurrence = np.unique(cells, return_index=True)
+
+    # sorted unique release id codes per cell (sorted codes = sorted release ids)
+    order = np.lexsort((codes, cells))
+    cells = cells[order]
+    codes = codes[order]
+    keep = np.ones(cells.size, dtype=bool)
+    keep[1:] = (cells[1:] != cells[:-1]) | (codes[1:] != codes[:-1])
+    cells = cells[keep]
+    codes = codes[keep]
+    bounds = np.flatnonzero(cells[1:] != cells[:-1]) + 1
+    idsPerCell = np.split(relIdValues[codes], bounds)  # same order as uniqueCells
+
+    for cellIdx in np.argsort(firstOccurrence, kind="stable"):
+        row, col = divmod(int(uniqueCells[cellIdx]), nCols)
+        startCellIdDict[(row, col)] = idsPerCell[cellIdx]
+    return startCellIdDict
+
+
 def calculationNumba(args):
     """Numba drop-in for flowCore.calculation(): same args, same 14-element return.
 
@@ -677,6 +785,10 @@ def calculationNumba(args):
     With calcGeneration the kernel computes generation-wise. Thalwegs are supported
     for one thalweg per release area with thalwegSaveRam (flowPath.Path is used as in
     the Python engine); other thalweg settings raise a ValueError.
+
+    With relIdPolygon or relIdCount in the outputs (and relIdBool), the release ids of
+    the startcells reaching each cell are returned as startCellIdDict (res[12]), as in
+    flowCore.calculation().
     """
     dem_in = args[0]
     release = args[2]
@@ -701,10 +813,19 @@ def calculationNumba(args):
 
     forestArray = args[13] if forestBool else None
     forestParams = args[14] if forestBool else None
+    outputs = args[15]
     relIdArray = args[16]["relIdArray"]
+    relIdBool = bool(args[16]["relIdBool"])
     calcGeneration = bool(args[17])
     calcThalweg = bool(args[18])
     thalwegParameters = args[19]
+
+    # release ids of the startcells reaching each cell (relIdPolygon / relIdCount outputs)
+    saveRelIdDict = relIdBool and ("relIdPolygon" in outputs or "relIdCount" in outputs)
+    if saveRelIdDict and relIdArray is None:
+        message = "A release id raster is required for the relIdPolygon / relIdCount outputs"
+        log.error(message)
+        raise ValueError(message)
 
     # as in flowCore.calculation(), thalwegs are only computed generation-wise
     saveThalweg = calcThalweg and calcGeneration
@@ -737,6 +858,8 @@ def calculationNumba(args):
     # start cells at the DEM edge or next to nodata are removed here (and not skipped inside the loop),
     # so that the thalweg of a release area is saved correctly (see flowCore.removeInvalidStartCells)
     row_list, col_list = removeInvalidStartCells(dem, row_list, col_list, nodata)
+    if saveRelIdDict:
+        relIdValues, relIdCodes = _startcellRelIdCodes(relIdArray, row_list, col_list)
 
     ds_cellsize = (_DS * cellsize).astype(np.float64)
     distance = (_DS_TANBETA * cellsize).astype(np.float64)
@@ -746,7 +869,9 @@ def calculationNumba(args):
     # with a 4x-larger queue (grow-and-retry). This keeps memory small for typical
     # runs while guaranteeing a path is never silently truncated. (Peak queue depth
     # observed on a 5 m long-runout tile was ~4k, well under the 131072 start.)
-    MAXP = 8
+    # Maximum number of parents of a queue entry before it is processed: one per
+    # neighbour, plus (without calcGeneration) the second entry at the startcell position
+    MAXP = 9
     MAXQ = _INITIAL_QUEUE_SIZE
     while True:
         # output arrays — dtypes/init identical to flowCore.calculation()
@@ -778,7 +903,7 @@ def calculationNumba(args):
         q_isforest = np.empty(MAXQ, dtype=np.float64)
         q_n_parents = np.empty(MAXQ, dtype=np.int64)
         q_pdir = np.empty((MAXQ, MAXP), dtype=np.int64)
-        q_pzd = np.empty((MAXQ, MAXP), dtype=np.float64)
+        q_ppos = np.empty((MAXQ, MAXP), dtype=np.int64)
         q_pmd = np.empty((MAXQ, MAXP), dtype=np.float64)
         q_pmd3d = np.empty((MAXQ, MAXP), dtype=np.float64)
         modified_r = np.empty(MAXQ, dtype=np.int64)
@@ -789,9 +914,12 @@ def calculationNumba(args):
             enqCount = np.zeros((H, W), dtype=np.int32)
         else:
             enqCount = np.zeros((1, 1), dtype=np.int32)
+        nVisitedOut = np.zeros(1, dtype=np.int64)
         qValues = {"row": q_r, "col": q_c, "flux": q_flux, "zdelta": q_zdelta,
                    "gamma": q_gamma, "travelLengthMax": q_mindist}
         accumulator = _newThalwegAccumulator()
+        if saveRelIdDict:
+            relIdAccumulator = _newRelIdAccumulator(H * W)
 
         overflow = False
         for k in range(len(row_list)):
@@ -827,15 +955,21 @@ def calculationNumba(args):
                         pending_qidx, visited,
                         q_r, q_c, q_zdelta, q_flux, q_is_start, q_first_parent_start,
                         q_mindist, q_mindist3d, q_fic, q_isforest,
-                        q_n_parents, q_pdir, q_pzd, q_pmd, q_pmd3d,
+                        q_n_parents, q_pdir, q_ppos, q_pmd, q_pmd3d,
                         modified_r, modified_c,
-                        calcGeneration, enqCount, q_gen, q_gamma)
+                        calcGeneration, enqCount, q_gen, q_gamma,
+                        nVisitedOut)
             if qt < 0:  # queue overflow -> grow workspace and re-run the whole chunk
                 overflow = True
                 break
 
             # qt == 0 (startcell at raster edge / next to nodata) does not occur here:
             # such startcells were removed by removeInvalidStartCells
+            if saveRelIdDict and qt > 0:
+                nVisited = int(nVisitedOut[0])
+                _appendVisitedCellsToRelIdAccumulator(
+                    relIdAccumulator, modified_r[:nVisited], modified_c[:nVisited], W, relIdCodes[k])
+
             if saveThalweg and qt > 0:
                 _appendStartCellToAccumulator(accumulator, qt, q_gen, qValues)
                 relId = relIdArray[rIdx, cIdx]
@@ -854,9 +988,12 @@ def calculationNumba(args):
 
     backcalc = None
     # 14-element tuple matching flowCore.calculation(): res[12]=relId startcell dict
-    # (not produced by the numba engine — relId outputs fall back to the Python
-    # engine in run()), res[13]=forestInteraction array (None if not requested).
-    startCellIdDict = None
+    # (None if no relIdPolygon / relIdCount output is requested), res[13]=forestInteraction
+    # array (None if not requested).
+    if saveRelIdDict:
+        startCellIdDict = _relIdAccumulatorToDict(relIdAccumulator, relIdValues, W)
+    else:
+        startCellIdDict = None
     forestIntOut = forestIntArray if forestInteraction else None
     return (zDeltaArray, fluxArray, countArray, zDeltaSumArray, backcalc,
             fpMaxArray, slArray, travelMaxArray, travelMinArray, fpMinArray,

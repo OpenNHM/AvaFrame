@@ -2127,15 +2127,16 @@ def test_getNumbaUnsupportedSettings():
     outputs = ["zDelta", "cellCounts"]
     thalwegSaveRam = {"calcRelID": True, "thalwegSaveRam": True}
 
-    # supported: default run, generation-wise run, thalweg per release area with thalwegSaveRam
+    # supported: default run, generation-wise run, thalweg per release area with thalwegSaveRam,
+    # relIdPolygon / relIdCount outputs
     assert flowCore.getNumbaUnsupportedSettings(False, False, outputs, False, {"thalwegSaveRam": False}) == []
     assert flowCore.getNumbaUnsupportedSettings(False, False, outputs, True, thalwegSaveRam) == []
+    for relIdOutput in ["relIdPolygon", "relIdCount"]:
+        unsupported = flowCore.getNumbaUnsupportedSettings(False, False, outputs + [relIdOutput], False, {})
+        assert unsupported == []
 
     assert flowCore.getNumbaUnsupportedSettings(True, False, outputs, False, {}) == ["infra"]
     assert flowCore.getNumbaUnsupportedSettings(False, True, outputs, False, {}) == ["previewMode"]
-    for relIdOutput in ["relIdPolygon", "relIdCount"]:
-        unsupported = flowCore.getNumbaUnsupportedSettings(False, False, outputs + [relIdOutput], False, {})
-        assert unsupported == ["relIdPolygon/relIdCount outputs"]
 
     unsupported = flowCore.getNumbaUnsupportedSettings(
         False, False, outputs, True, {"calcRelID": False, "thalwegSaveRam": True}
@@ -2150,6 +2151,6 @@ def test_getNumbaUnsupportedSettings():
     unsupported = flowCore.getNumbaUnsupportedSettings(
         True, True, outputs + ["relIdCount"], True, {"calcRelID": False, "thalwegSaveRam": False}
     )
-    assert len(unsupported) == 5
+    assert len(unsupported) == 4
 
 
