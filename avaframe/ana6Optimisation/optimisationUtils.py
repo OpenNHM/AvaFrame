@@ -369,7 +369,7 @@ def buildFinalDF(avalancheDir, varParList, cfg, modName):
     return finalDF
 
 
-def createDFParameterLoss(df, paramSelected, lossVariable="optimisationVariable"):
+def createDFParameterLoss(df, paramSelected, lossVariable="optimisationVariable", addIdentifier=False):
     """
     Create DataFrames linking selected parameters with the loss function.
     The meaning of selected depends on the chosen scenario. If Morris sensitivity analysis is not run beforehand, all
@@ -385,6 +385,8 @@ def createDFParameterLoss(df, paramSelected, lossVariable="optimisationVariable"
         optimisation and depends on the scenario.
     lossVariable : str
         name of variable used for the loss function, default is the optimisation variable
+    addIdentifier : bool
+        if True add simHash to dataframes
     Returns
     -------
     paramLossDF : pandas.DataFrame
@@ -398,8 +400,9 @@ def createDFParameterLoss(df, paramSelected, lossVariable="optimisationVariable"
     paramLossDFScaled = (paramLossDF - paramLossDF.min()) / (paramLossDF.max() - paramLossDF.min())  # normalise
     paramLossDF["Loss"] = df[lossVariable]
     paramLossDFScaled["Loss"] = df[lossVariable]
-    # paramLossDFScaled["simHash"] = df["simHash"]
-    # paramLossDF["simHash"] = df["simHash"]
+    if addIdentifier:
+        paramLossDFScaled["simHash"] = df["simHash"]
+        paramLossDF["simHash"] = df["simHash"]
     return paramLossDF, paramLossDFScaled
 
 

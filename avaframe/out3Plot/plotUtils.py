@@ -17,6 +17,7 @@ from matplotlib import colors as mplCol
 import logging
 from cmcrameri import cm as cmapCrameri
 from matplotlib.colors import LightSource
+import matplotlib as mpl
 import matplotlib.contour as mpc
 
 # Local imports
@@ -1188,3 +1189,62 @@ def createExtentMinMax(data, header, originLLCenter=True):
     extentCellCenters = [colsMinPlot, colsMaxPlot, rowsMinPlot, rowsMaxPlot]
 
     return extentCellCenters, extentCellCorners
+
+
+def fetchCategoricalColors(varParStrValues="", style="line"):
+    """fetch colors for a number of different values rovided as a list, can be categorical
+
+    Parameters
+    ------------
+    varParStrValues: list
+        list of variable names or values
+    style: str
+        options line or marker
+
+    Returns
+    ---------
+    cmapDict: dict
+        key: varPar name and item: respective color
+    lineDict: dict
+        key: varPar name and item: respective line or marker type
+
+    """
+
+    norm3 = mpl.colors.Normalize(vmin=0, vmax=1)
+
+    # setup colormap
+    cmapUsed = cmapCrameri.hawaii
+    cmapValues3 = np.linspace(0, 1, len(varParStrValues))
+    # create cmap object
+    cmap3 = mpl.cm.ScalarMappable(norm=norm3, cmap=cmapUsed)
+    cmap3.set_array([])
+    # add a second cmap to get a wider range of available colours
+    cmap34 = mpl.cm.ScalarMappable(norm=norm3, cmap=cmapCrameri.lapaz)
+    cmap34.set_array([])
+
+    # loop over all values
+    countInd2 = 0
+    cmapDict = {}
+    lineDict = {}
+    for indV, varPar1 in enumerate(varParStrValues):
+        if (indV) % 2:
+            linestyle = "-"
+            cmapVal = cmapValues3[varParStrValues.index(varPar1)]
+            cmapVal0 = cmap34.to_rgba(cmapVal)
+            markerstyle = "+"
+        else:
+            linestyle = "-"
+            cmapVal = cmapValues3[varParStrValues.index(varPar1)]
+            cmapVal0 = cmap3.to_rgba(cmapVal)
+            countInd2 = countInd2 + 1
+            markerstyle = "+"
+        if countInd2 % 2:
+            linestyle = "dashdot"
+            markerstyle = "x"
+        cmapDict[varPar1] = cmapVal0
+        if style == "line":
+            lineDict[varPar1] = linestyle
+        else:
+            lineDict[varPar1] = markerstyle
+
+    return cmapDict, lineDict

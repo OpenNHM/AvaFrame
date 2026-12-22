@@ -3,7 +3,9 @@ import pandas as pd
 import pathlib
 import matplotlib.pyplot as plt
 from datetime import datetime
-
+import seaborn as sns
+from cmcrameri import cm as cmapCrameri
+import avaframe.out3Plot.plotUtils as pU
 
 def barplotSA(SiDF, avaName, outDir):
     """
@@ -1112,3 +1114,133 @@ def plotMorrisConvergence(SA_dfs, r_values, reference_r, k=None, outpath=None, t
 
     if outpath is not None:
         fig.savefig(outpath, dpi=300, bbox_inches="tight")
+
+
+def BOBoxplotWithIndicators(
+    paramLossDF,
+    avaName,
+    outDir,
+    N=10,
+    paramBounds=None,
+    yScaled=False,
+    nameExt="",
+    optBelowThreshold=0,
+):
+    """
+    Create boxplots of the top parameter sets based on loss and indicate values of individual simulations
+    listing their simHash and parameter values in the legend
+    if optBelowThreshold != 0, all simulation results where Loss is smaller than optBelowThreshold are shown
+    if optBelowThreshold == 0, the best N simulations are shown
+
+    Options:
+    - yScaled: set y-limits to parameter bounds
+    - normalised: min–max normalize parameters to [0, 1]
+
+    Parameters
+    ----------
+    paramLossDF : pandas.DataFrame
+        DataFrame containing model parameters and corresponding loss values and simHash
+        one row per simulation
+
+    avaName : str
+        Name of the avalanche. Used for naming the output figure.
+
+    outDir : pathlib.Path
+        Directory where the boxplot figure will be saved.
+
+    N : int, optional
+        Number of best-performing simulations (lowest loss) to include.
+
+    paramBounds : dict, optional
+        Required if yScaled=True or normalised=True.
+
+    yScaled : bool, optional
+        If True, y-axis limits are set to parameter bounds.
+    nameExt: str
+        name extension for the name of the plot if saved to file
+    optBelowThreshold: float
+        optional - if provided not the N best performing sims are analysed but all the sims
+        where the Loss <= optBelowThreshold
+    """
+
+    # fetch sims Loss values to be plotted:
+    # the N lowest loss values or the sims where Loss <= optBelowThreshold
+    if optBelowThreshold == 0:
+        df_best = paramLossDF.nsmallest(N, "Loss")
+    else:
+        nBest = len(np.where(paramLossDF["Loss"].to_numpy() <= optBelowThreshold)[0])
+        df_best = paramLossDF.nsmallest(nBest, "Loss")
+    # save to csv file
+    df_best.to_csv((outDir / ("df_best_%s.csv" % nameExt)))
+
+    # create a DF with just model parameters - drop simHash and Loss
+    # errors ="ignore" if simHash is not part of the df
+    param_cols = paramLossDF.columns.drop(["simHash", "Loss"], errors="ignore")
+
+    # initialize figure
+    fig, axes = plt.subplots(1, len(param_cols), figsize=(10, 5 * len(param_cols)))
+    axes = axes.flatten()
+
+    # fetch colors for marking individual simulation values
+    varParStrValues = list(range(0, len(df_best)))
+    cmapDict, markerDict = pU.fetchCategoricalColors(varParStrValues, style="marker")
+
+    # loop over parameters that were varied
+    count = 0
+    for ax, col in zip(axes, param_cols):
+        sns.boxplot(df_best, y=col, ax=ax)
+        for k, item in enumerate(df_best[col]):
+            if count == 0:
+                if "simHash" in df_best.columns:
+                    simHashLabel = df_best["simHash"].iloc[k] + ","
+                else:
+                    simHashLabel = ""
+                labelPlot = "%.4f, %s %s: %.4f" % (
+                    df_best["Loss"].to_numpy()[k],
+                    simHashLabel,
+                    col,
+                    df_best[col].to_numpy()[k],
+                )
+            else:
+                labelPlot = "%s: %.4f" % (
+                    col,
+                    df_best[col].to_numpy()[k],
+                )
+
+            ax.plot(
+                col,
+                df_best[col].to_numpy()[k],
+                color=cmapDict[k],
+                marker=markerDict[k],
+                label=labelPlot,
+            )
+        ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.1))
+        count += 1
+
+        if yScaled:
+            if paramBounds is None or col not in paramBounds:
+                print(f"Warning: {col} not found in paramBounds")
+            else:
+                lower, upper = paramBounds[col]
+                ax.set_ylim(lower, upper)
+
+    for ax in axes[len(param_cols) :]:
+        ax.axis("off")
+
+    # Dynamical title
+    title = f"Parameter distributions (best {N})"
+    if yScaled:
+        title += " — y-axis scaled to parameter bounds"
+
+    fig.suptitle(title, fontsize=12)
+    plt.tight_layout()
+
+    # Dynamical name
+    suffix = "BOBoxplot"
+    if yScaled:
+        suffix += "YScaled"
+
+    date = datetime.now().strftime("%Y%m%d")
+    plt.savefig(f"{outDir}/{avaName}_{suffix}_{date}_{nameExt}.png", dpi=300, bbox_inches="tight")
+    plt.close()
+    
