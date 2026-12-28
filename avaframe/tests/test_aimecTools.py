@@ -418,15 +418,216 @@ def test_findIntSectCoors():
     assert np.sum(intPointsArray) == 0
 
 
-def _makeAimecCfgSetup(runoutResType="ppr", resTypes="ppr|pft|pfv", runoutLayer=""):
+def _makeAimecCfgSetup(
+    runoutResType="ppr",
+    resTypes="ppr|pft|pfv",
+    runoutLayer="",
+    sfcChangeAnalysis=None,
+    sfcChangeCrossType="Mean",
+    **otherSettings,
+):
     """Create a minimal configparser section mimicking AIMECSETUP for checkAIMECinputs tests"""
     cfg = configparser.ConfigParser()
     cfg["AIMECSETUP"] = {
         "runoutResType": runoutResType,
         "resTypes": resTypes,
         "runoutLayer": runoutLayer,
+        "sfcChangeCrossType": sfcChangeCrossType,
     }
+    if sfcChangeAnalysis is not None:
+        cfg["AIMECSETUP"]["sfcChangeAnalysis"] = str(sfcChangeAnalysis)
+    for key, value in otherSettings.items():
+        cfg["AIMECSETUP"][key] = str(value)
     return cfg["AIMECSETUP"]
+
+
+@pytest.mark.parametrize(
+    "sfcColumns, sfcChangeAnalysis, expected",
+    [
+        (["sfcChangeCum", "sfcChange"], True, "sfcChangeCum"),
+        (["sfcChange"], True, "sfcChange"),
+        (["sfcChangeCum"], False, None),
+        ([], None, None),
+    ],
+)
+def test_checkAIMECinputs_sfcChangeAnalysis(sfcColumns, sfcChangeAnalysis, expected):
+    """sfcChangeAnalysis selects sfcChangeCum, falls back to sfcChange, and is off by default"""
+    cfgSetup = _makeAimecCfgSetup(sfcChangeAnalysis=sfcChangeAnalysis)
+    inputsDF = pd.DataFrame({
+        "simName": ["sim1", "sim2"],
+        "ppr": ["/path/ppr1.asc", "/path/ppr2.asc"],
+        "pft": ["/path/pft1.asc", "/path/pft2.asc"],
+        "pfv": ["/path/pfv1.asc", "/path/pfv2.asc"],
+    })
+    for col in sfcColumns:
+        inputsDF[col] = ["/path/%s1.asc" % col, "/path/%s2.asc" % col]
+
+    result = aT.checkAIMECinputs(cfgSetup, {}, inputsDF)
+
+    # the surface change is analysed separately, the general result types are unchanged
+    assert result["resTypeList"] == ["pft", "pfv", "ppr"]
+    assert result.get("sfcChangeResType") == expected
+
+
+def test_checkAIMECinputs_sfcChangeAnalysis_missing_errors():
+    """sfcChangeAnalysis without surface change result for all simulations raises an error"""
+    cfgSetup = _makeAimecCfgSetup(resTypes="ppr", sfcChangeAnalysis=True)
+    inputsDF = pd.DataFrame({
+        "simName": ["sim1", "sim2"],
+        "ppr": ["/path/ppr1.asc", "/path/ppr2.asc"],
+        "sfcChangeCum": ["/path/sfc1.asc", np.nan],
+    })
+
+    with pytest.raises(FileNotFoundError, match="sfcChangeAnalysis requires the result type sfcChangeCum"):
+        aT.checkAIMECinputs(cfgSetup, {}, inputsDF)
+
+
+@pytest.mark.parametrize("sfcChangeCrossType, valid", [("Max", True), ("mean", True), ("Median", False)])
+def test_checkAIMECinputs_sfcChangeCrossType(sfcChangeCrossType, valid):
+    """sfcChangeCrossType has to be Max or Mean (case insensitive)"""
+    cfgSetup = _makeAimecCfgSetup(resTypes="ppr", sfcChangeAnalysis=True, sfcChangeCrossType=sfcChangeCrossType)
+    inputsDF = pd.DataFrame({
+        "simName": ["sim1"],
+        "ppr": ["/path/ppr1.asc"],
+        "sfcChangeCum": ["/path/sfc1.asc"],
+    })
+
+    if valid:
+        assert aT.checkAIMECinputs(cfgSetup, {}, inputsDF)["sfcChangeResType"] == "sfcChangeCum"
+    else:
+        with pytest.raises(ValueError, match="sfcChangeCrossType must be Max or Mean, got: Median"):
+            aT.checkAIMECinputs(cfgSetup, {}, inputsDF)
+
+
+def test_analyzeSfcChange():
+    """largest and area weighted mean erosion / deposition in each cross section, as in analyzeField"""
+    # rows along s, columns along l; nan = out of the original raster
+    raster = np.array([
+        [0.0, -0.5, -0.8, -0.2, 0.0],
+        [0.0, 1.0, 2.0, -0.3, 0.0],
+        [np.nan, 0.5, 0.0, np.nan, np.nan],
+        [np.nan, np.nan, np.nan, np.nan, np.nan],
+    ])
+    # cells at l = 0 have twice the area
+    rasterArea = np.ones(raster.shape)
+    rasterArea[:, 2] = 2.0
+    rasterTransfo = {"rasterArea": rasterArea}
+    resAnalysisDF = pd.DataFrame({"simName": ["sim1", "sim2"]}, index=["hashA", "hashB"])
+
+    resAnalysisDF = aT.analyzeSfcChange("hashA", rasterTransfo, raster, "sfcChangeCum", resAnalysisDF)
+
+    assert np.array_equal(resAnalysisDF.loc["hashA", "sfcChangeCumCrossMax"], [0.0, 2.0, 0.5, np.nan],
+                          equal_nan=True)
+    assert np.array_equal(resAnalysisDF.loc["hashA", "sfcChangeCumCrossMin"], [-0.8, -0.3, 0.0, np.nan],
+                          equal_nan=True)
+    # mean over the cells with deposition / erosion only, weighted with the cell area
+    assert np.allclose(resAnalysisDF.loc["hashA", "sfcChangeCumCrossMeanDeposition"], [0.0, 5.0 / 3.0, 0.5, 0.0])
+    assert np.allclose(resAnalysisDF.loc["hashA", "sfcChangeCumCrossMeanErosion"], [-2.3 / 4.0, -0.3, 0.0, 0.0])
+    # total (net) change: erosion and deposition with their sign, mean over all changed cells, area weighted
+    # row 1: (1.0 * 1 + 2.0 * 2 - 0.3 * 1) / (1 + 2 + 1)
+    assert np.allclose(resAnalysisDF.loc["hashA", "sfcChangeCumCrossMeanTotal"], [-2.3 / 4.0, 4.7 / 4.0, 0.5, 0.0])
+    # largest erosion or deposition, whichever is larger in magnitude
+    assert np.array_equal(resAnalysisDF.loc["hashA", "sfcChangeCumCrossMaxTotal"], [-0.8, 2.0, 0.5, np.nan],
+                          equal_nan=True)
+    assert resAnalysisDF.loc["hashA", "minsfcChangeCumCrossMin"] == -0.8
+    assert resAnalysisDF.loc["hashA", "maxsfcChangeCumCrossMax"] == 2.0
+
+    # second simulation: columns exist already, first simulation is not changed
+    resAnalysisDF = aT.analyzeSfcChange("hashB", rasterTransfo, -raster, "sfcChangeCum", resAnalysisDF)
+
+    assert resAnalysisDF.loc["hashB", "minsfcChangeCumCrossMin"] == -2.0
+    assert resAnalysisDF.loc["hashB", "maxsfcChangeCumCrossMax"] == 0.8
+    assert np.allclose(resAnalysisDF.loc["hashB", "sfcChangeCumCrossMeanErosion"], [0.0, -5.0 / 3.0, -0.5, 0.0])
+    assert np.allclose(resAnalysisDF.loc["hashB", "sfcChangeCumCrossMeanDeposition"], [2.3 / 4.0, 0.3, 0.0, 0.0])
+    assert np.allclose(resAnalysisDF.loc["hashB", "sfcChangeCumCrossMeanTotal"], [2.3 / 4.0, -4.7 / 4.0, -0.5, 0.0])
+    assert np.array_equal(resAnalysisDF.loc["hashB", "sfcChangeCumCrossMaxTotal"], [0.8, -2.0, -0.5, np.nan],
+                          equal_nan=True)
+    assert np.array_equal(resAnalysisDF.loc["hashA", "sfcChangeCumCrossMax"], [0.0, 2.0, 0.5, np.nan],
+                          equal_nan=True)
+
+
+def _massInputsDF(massResTypes, rho=200.0):
+    """inputsDF of one simulation with ppr, pft, the given mass result types and the flow density rho"""
+    inputsDF = pd.DataFrame({"simName": ["sim1"], "ppr": ["/path/ppr1.asc"], "pft": ["/path/pft1.asc"]})
+    for resType in massResTypes:
+        inputsDF[resType] = ["/path/%s1.asc" % resType]
+    if rho is not None:
+        inputsDF["rho"] = [rho]
+    return inputsDF
+
+
+def test_checkAIMECinputs_massAnalysis():
+    """massAnalysis requires the three mass result types, rho of all simulations and massCrossType Max or
+    Mean and adds pft (peak flowing mass) to the analysed result types"""
+    massResTypes = ["massEntCum", "massDetCum", "massStopCum"]
+    inputsDF = _massInputsDF(massResTypes)
+    cfgSetup = _makeAimecCfgSetup(resTypes="ppr", massAnalysis=True, massCrossType="max")
+    # the mass result types are analysed separately, pft is needed for the peak flowing mass
+    assert aT.checkAIMECinputs(cfgSetup, {}, inputsDF)["resTypeList"] == ["pft", "ppr"]
+
+    with pytest.raises(FileNotFoundError, match="missing: massStopCum"):
+        aT.checkAIMECinputs(cfgSetup, {}, _massInputsDF(["massEntCum", "massDetCum"]))
+
+    with pytest.raises(FileNotFoundError, match="massAnalysis requires the flow density rho"):
+        aT.checkAIMECinputs(cfgSetup, {}, _massInputsDF(massResTypes, rho=None))
+
+    cfgSetup = _makeAimecCfgSetup(resTypes="ppr", massAnalysis=True, massCrossType="Sum")
+    with pytest.raises(ValueError, match="massCrossType must be Max or Mean, got: Sum"):
+        aT.checkAIMECinputs(cfgSetup, {}, inputsDF)
+
+
+def test_analyzeMassChange():
+    """max, area weighted mean and total of each mass and the net mass change in each cross section"""
+    nanRow = [np.nan] * 4
+    massRasters = {
+        "massEntCum": np.array([[0.0, 10.0, 20.0, 0.0], [0.0, 0.0, 5.0, 0.0], nanRow]),
+        "massDetCum": np.array([[0.0, 0.0, 0.0, 0.0], [4.0, 0.0, 0.0, 0.0], nanRow]),
+        "massStopCum": np.array([[0.0, 0.0, 0.0, 6.0], [0.0, 30.0, 0.0, 0.0], nanRow]),
+    }
+    # cells at l = 0 (column 2) have twice the area
+    rasterArea = np.ones((3, 4))
+    rasterArea[:, 2] = 2.0
+    resAnalysisDF = pd.DataFrame({"simName": ["sim1"]}, index=["hashA"])
+
+    rasterTransfo = {"rasterArea": rasterArea}
+
+    resAnalysisDF = aT.analyzeMassChange("hashA", rasterTransfo, massRasters, resAnalysisDF)
+
+    result = resAnalysisDF.loc["hashA"]
+    assert "massEntCumCrossSum" not in result.index
+    # entrained: row 0 (10 * 1 + 20 * 2) / (1 + 2), total 10 + 20 * 2 + 5 * 2
+    assert np.allclose(result["massEntCumCrossMean"], [50.0 / 3.0, 5.0, 0.0])
+    assert np.array_equal(result["massEntCumCrossMax"], [20.0, 5.0, np.nan], equal_nan=True)
+    assert result["massEntCumTotal"] == 60.0
+    assert result["maxmassEntCumCrossMax"] == 20.0
+    assert np.allclose(result["massDetCumCrossMean"], [0.0, 4.0, 0.0])
+    assert result["massDetCumTotal"] == 4.0
+    assert np.allclose(result["massStopCumCrossMean"], [6.0, 30.0, 0.0])
+    assert result["massStopCumTotal"] == 36.0
+    # net change (detrained + stopped - entrained): row 0 [0, -10, -20, 6], row 1 [4, 30, -5, 0]
+    # mean over all changed cells, row 0 (-10 * 1 - 20 * 2 + 6 * 1) / 4, row 1 (4 + 30 - 5 * 2) / 4
+    assert np.allclose(result["massChangeCumCrossMeanTotal"], [-11.0, 6.0, 0.0])
+    assert np.array_equal(result["massChangeCumCrossMaxTotal"], [-20.0, 30.0, np.nan], equal_nan=True)
+    assert result["minmassChangeCumCrossMin"] == -20.0
+    assert result["maxmassChangeCumCrossMax"] == 30.0
+
+
+def test_analyzeFlowMass():
+    """max and area weighted mean of the peak flowing mass (pft * rho) in each cross section"""
+    pft = np.array([[0.0, 1.0, 2.0, 0.0], [0.5, 0.5, 0.0, 0.0], [np.nan] * 4])
+    rasterArea = np.ones((3, 4))
+    rasterArea[:, 2] = 2.0
+    rasterTransfo = {"rasterArea": rasterArea}
+    resAnalysisDF = pd.DataFrame({"simName": ["sim1"]}, index=["hashA"])
+
+    resAnalysisDF = aT.analyzeFlowMass("hashA", rasterTransfo, pft, 200.0, resAnalysisDF)
+
+    result = resAnalysisDF.loc["hashA"]
+    assert "flowMassCrossSum" not in result.index
+    # mean over the cells with flow, row 0: (200 * 1 + 400 * 2) / (1 + 2), row 2 outside of the raster
+    assert np.allclose(result["flowMassCrossMean"], [1000.0 / 3.0, 100.0, 0.0])
+    assert np.array_equal(result["flowMassCrossMax"], [400.0, 100.0, np.nan], equal_nan=True)
+    assert result["maxflowMassCrossMax"] == 400.0
 
 
 def test_checkAIMECinputs_singleLayer_unchanged():

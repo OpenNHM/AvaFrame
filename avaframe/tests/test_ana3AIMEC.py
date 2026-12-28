@@ -68,7 +68,7 @@ def test_analyzeArea(tmp_path):
     pathDict["runoutResType"] = "ppr"
     pathDict["displayRunoutResType"] = "ppr"
 
-    cfg = cfgUtils.getModuleConfig(ana3AIMEC)
+    cfg = cfgUtils.getModuleConfig(ana3AIMEC, onlyDefault=True)
     cfgSetup = cfg["AIMECSETUP"]
     cfgSetup["resType"] = "ppr"
     cfgSetup["thresholdValue"] = "0.9"
@@ -197,7 +197,7 @@ def test_makeDomainTransfo(tmp_path):
     pathDict["runoutResType"] = "ppr"
     pathDict["displayRunoutResType"] = "ppr"
 
-    cfg = cfgUtils.getModuleConfig(ana3AIMEC)
+    cfg = cfgUtils.getModuleConfig(ana3AIMEC, onlyDefault=True)
     cfgSetup = cfg["AIMECSETUP"]
     cfgSetup["startOfRunoutAreaAngle"] = "0"
     cfgSetup["domainWidth"] = "160"

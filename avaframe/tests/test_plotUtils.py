@@ -6,6 +6,7 @@ import datetime
 import pytest
 import numpy as np
 import matplotlib.pyplot as plt
+import matplotlib.colors as mplCol
 from cmcrameri import cm as cmapCameri
 import avaframe.in3Utils.fileHandlerUtils as fU
 import avaframe.in2Trans.rasterUtils as IOf
@@ -114,6 +115,23 @@ def test_makeColorMap():
     assert colorsNew2 == ["#B0F4FA", "#75C165", "#A96C00", "#8B0069", "#8B0069"]
     assert levelsNew2 == [1.0, 10.0, 25.0, 50.0, 400]
     assert cmap2.colors == ["#B0F4FA", "#75C165", "#A96C00", "#8B0069", "#8B0069"]
+    # values below the lowest level are not shown (white)
+    assert mplCol.to_hex(cmap2.get_under()) == "#ffffff"
+
+    # diverging colormap: values below the lowest level get the lowest color
+    colormapDictDiv = {
+        "cmap": cmapCameri.vik,
+        "colors": ["#001261", "#76a8c4", "#d9a88b", "#c27141"],
+        "levels": [-250.0, 0.0, 25.0, 100.0],
+        "diverging": True,
+    }
+    cmapDiv, colorsNewDiv, levelsNewDiv, normDiv = pU.makeColorMap(
+        colormapDictDiv, -600.0, 50.0, continuous=False
+    )
+    assert levelsNewDiv == [-250.0, 0.0, 25.0, 50.0]
+    assert mplCol.to_hex(cmapDiv.get_under()) == "#001261"
+    assert mplCol.to_hex(cmapDiv(normDiv(-600.0))) == "#001261"
+    assert mplCol.to_hex(cmapDiv.get_bad()) == "#ffffff"
 
     # call function to be tested
     colormapDict3 = {

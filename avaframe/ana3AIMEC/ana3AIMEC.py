@@ -431,7 +431,154 @@ def postProcessAIMEC(cfg, rasterTransfo, pathDict, resAnalysisDF, newRasters, ti
                                        resAnalysisDF['pfvCrossMax'].loc[simRowHash], cfgPlots,
                                        resAnalysisDF['simName'].loc[simRowHash])
 
+    # surface change due to erosion and deposition along the thalweg
+    if cfgSetup.getboolean('sfcChangeAnalysis', fallback=False):
+        resAnalysisDF, newRasters = postProcessSfcChange(cfgSetup, rasterTransfo, pathDict, resAnalysisDF,
+                                                         newRasters, simRowHash, contourDict)
+
+    # entrained, detrained, stopped and peak flowing mass along the thalweg
+    if cfgSetup.getboolean('massAnalysis', fallback=False):
+        resAnalysisDF, newRasters = postProcessMassChange(cfgSetup, rasterTransfo, pathDict, resAnalysisDF,
+                                                          newRasters, simRowHash, contourDict)
+        resAnalysisDF = postProcessFlowMass(cfgSetup, rasterTransfo, pathDict, resAnalysisDF, newRasters,
+                                            simRowHash, contourDict)
+
     return resAnalysisDF, newRasters, timeMass, contourDict
+
+
+def postProcessMassChange(cfgSetup, rasterTransfo, pathDict, resAnalysisDF, newRasters, simRowHash, contourDict):
+    """ Transform the cumulated entrained, detrained and stopped mass of a simulation into the thalweg coordinate
+    system, analyze them along the thalweg and plot them
+
+    Parameters
+    ----------
+    cfgSetup: configparser section
+        AIMECSETUP section of the ana3AIMEC configuration
+    rasterTransfo: dict
+        transformation information
+    pathDict : dict
+        dictionary with paths and info for the Aimec analysis, used: resTypeList, runoutResType, runoutLayer
+    resAnalysisDF : dataFrame
+        dataframe with simulations to analyze and associated path to raster data
+    newRasters: dict
+        dictionary with the transformed rasters, must contain the runoutResType raster of the current simulation
+    simRowHash: str
+        dataframe hash of the current simulation to analyze
+    contourDict: dict
+        contour lines of the runoutResType field for thresholdValue, one key per simName (see analyzeArea)
+
+    Returns
+    -------
+    resAnalysisDF: dataFrame
+        updated with the mass along the thalweg (see aimecTools.analyzeMassChange) and the plot path
+    newRasters: dict
+        updated with the transformed mass rasters ('newRaster' + resType.upper())
+    """
+    massRasters = {}
+    for resType in ['massEntCum', 'massDetCum', 'massStopCum']:
+        # already transformed if it is one of the analysed result types
+        if resType not in pathDict['resTypeList']:
+            massCol = aimecTools.resolveResTypeColumn(resAnalysisDF.loc[simRowHash], resType,
+                                                      pathDict.get('runoutLayer', ''))
+            massFile = resAnalysisDF.loc[simRowHash, massCol]
+            newRasters['newRaster' + resType.upper()] = aimecTools.transform(
+                IOf.readRaster(massFile), massFile, rasterTransfo, cfgSetup['interpMethod'])
+        massRasters[resType] = newRasters['newRaster' + resType.upper()]
+
+    resAnalysisDF = aimecTools.analyzeMassChange(simRowHash, rasterTransfo, massRasters, resAnalysisDF)
+
+    netMassRaster = massRasters['massDetCum'] + massRasters['massStopCum'] - massRasters['massEntCum']
+    runoutRaster = newRasters['newRaster' + pathDict['runoutResType'].upper()]
+    plotPath = outAimec.plotMassAlongThalweg(cfgSetup, pathDict, rasterTransfo, netMassRaster, runoutRaster,
+                                             contourDict, resAnalysisDF.loc[simRowHash])
+    resAnalysisDF.loc[simRowHash, 'massChangePlot'] = plotPath
+
+    return resAnalysisDF, newRasters
+
+
+def postProcessFlowMass(cfgSetup, rasterTransfo, pathDict, resAnalysisDF, newRasters, simRowHash, contourDict):
+    """ Analyze the peak flowing mass (pft * rho of the simulation) of a simulation along the thalweg and plot it
+
+    Parameters
+    ----------
+    cfgSetup: configparser section
+        AIMECSETUP section of the ana3AIMEC configuration
+    rasterTransfo: dict
+        transformation information
+    pathDict : dict
+        dictionary with paths and info for the Aimec analysis, used: runoutResType
+    resAnalysisDF : dataFrame
+        dataframe with simulations to analyze, used: rho (flow density of the simulation)
+    newRasters: dict
+        dictionary with the transformed rasters, must contain the pft and runoutResType rasters of the current
+        simulation (pft is added to the analysed result types in aimecTools.checkAIMECinputs)
+    simRowHash: str
+        dataframe hash of the current simulation to analyze
+    contourDict: dict
+        contour lines of the runoutResType field for thresholdValue, one key per simName (see analyzeArea)
+
+    Returns
+    -------
+    resAnalysisDF: dataFrame
+        updated with the peak flowing mass along the thalweg (see aimecTools.analyzeFlowMass) and the plot path
+    """
+    rho = float(resAnalysisDF.loc[simRowHash, 'rho'])
+    pftRaster = newRasters['newRasterPFT']
+    resAnalysisDF = aimecTools.analyzeFlowMass(simRowHash, rasterTransfo, pftRaster, rho, resAnalysisDF)
+
+    runoutRaster = newRasters['newRaster' + pathDict['runoutResType'].upper()]
+    plotPath = outAimec.plotFlowMassAlongThalweg(cfgSetup, pathDict, rasterTransfo, pftRaster * rho, runoutRaster,
+                                                 contourDict, resAnalysisDF.loc[simRowHash])
+    resAnalysisDF.loc[simRowHash, 'flowMassPlot'] = plotPath
+
+    return resAnalysisDF
+
+
+def postProcessSfcChange(cfgSetup, rasterTransfo, pathDict, resAnalysisDF, newRasters, simRowHash, contourDict):
+    """ Transform the cumulated surface change of a simulation into the thalweg coordinate system,
+    analyze it along the thalweg and plot erosion and deposition
+
+    Parameters
+    ----------
+    cfgSetup: configparser section
+        AIMECSETUP section of the ana3AIMEC configuration
+    rasterTransfo: dict
+        transformation information
+    pathDict : dict
+        dictionary with paths and info for the Aimec analysis, used: sfcChangeResType, runoutResType,
+        runoutLayer (set in aimecTools.checkAIMECinputs)
+    resAnalysisDF : dataFrame
+        dataframe with simulations to analyze and associated path to raster data
+    newRasters: dict
+        dictionary with the transformed rasters, must contain the runoutResType raster of the current simulation
+    simRowHash: str
+        dataframe hash of the current simulation to analyze
+    contourDict: dict
+        contour lines of the runoutResType field for thresholdValue, one key per simName (see analyzeArea)
+
+    Returns
+    -------
+    resAnalysisDF: dataFrame
+        updated with the surface change along the thalweg (see aimecTools.analyzeSfcChange) and the plot path
+    newRasters: dict
+        updated with the transformed surface change raster ('newRaster' + sfcChangeResType.upper())
+    """
+    sfcResType = pathDict['sfcChangeResType']
+    sfcCol = aimecTools.resolveResTypeColumn(resAnalysisDF.loc[simRowHash], sfcResType,
+                                             pathDict.get('runoutLayer', ''))
+    sfcFile = resAnalysisDF.loc[simRowHash, sfcCol]
+    sfcRaster = IOf.readRaster(sfcFile)
+    newRasterSfc = aimecTools.transform(sfcRaster, sfcFile, rasterTransfo, cfgSetup['interpMethod'])
+    newRasters['newRaster' + sfcResType.upper()] = newRasterSfc
+
+    resAnalysisDF = aimecTools.analyzeSfcChange(simRowHash, rasterTransfo, newRasterSfc, sfcResType, resAnalysisDF)
+
+    runoutRaster = newRasters['newRaster' + pathDict['runoutResType'].upper()]
+    plotPath = outAimec.plotSfcChangeAlongThalweg(cfgSetup, pathDict, rasterTransfo, newRasterSfc, runoutRaster,
+                                                  contourDict, resAnalysisDF.loc[simRowHash], sfcResType)
+    resAnalysisDF.loc[simRowHash, 'sfcChangePlot'] = plotPath
+
+    return resAnalysisDF, newRasters
 
 
 def postProcessReference(cfg, rasterTransfo, pathDict, referenceDF, newRasters):

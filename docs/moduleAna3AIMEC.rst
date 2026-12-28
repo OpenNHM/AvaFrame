@@ -416,7 +416,30 @@ Analysis on simulation level plots
         :width: 90%
 
         Thalweg altitude plot
-    
+
+  * "sfcChangeCumAlongThalweg" (if *sfcChangeAnalysis* = True) shows the
+    cumulated surface change due to erosion (< 0) and deposition (> 0). The top panel shows it in
+    the thalweg-following coordinate system,
+    the bottom panel the mean (area weighted) or the largest erosion, deposition and total (net) change in each
+    cross section along the thalweg (*sfcChangeCrossType* = Mean or Max). This requires the sfcChangeCum (or sfcChange) result of all simulations.
+
+  * "massAlongThalweg" (only if *massAnalysis* = True) shows the cumulated entrained, detrained and stopped mass
+    per area as the change of the flowing mass: entrained mass is positive, detrained and stopped mass negative.
+    The top panel shows the net change of the flowing mass (entrained - detrained - stopped, > 0 net
+    entrainment, < 0 net deposition) in the thalweg-following coordinate system. The bottom panel shows the
+    entrained, detrained, stopped and net mass per area (kg/m²) in each cross section along the thalweg, depending
+    on *massCrossType*: the mean (area weighted, Mean, the default) or the largest (Max) value, the same as for the
+    peak flowing mass in the "flowMassAlongThalweg" plot.
+    The legend gives the total entrained, detrained
+    and stopped mass in the transformed domain. This requires the com1DFA result types massEntCum, massDetCum and
+    massStopCum, pft and the configuration (*rho*) of all simulations (pft and *rho* for the
+    "flowMassAlongThalweg" plot).
+
+  * "flowMassAlongThalweg" (only if *massAnalysis* = True) shows the peak flowing mass per area, pft times the
+    flow density *rho* of the simulation, in the thalweg-following coordinate system (top panel) and in each
+    cross section along the thalweg (bottom panel), as the entrained, detrained and stopped mass depending on
+    *massCrossType*: the mean (area weighted, Mean) or the largest (Max) peak flowing mass per area (kg/m²).
+
 Comparison to reference simulation plots
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -480,6 +503,32 @@ The result variables listed below are partly included in the above described plo
 - deltaZ: altitude difference between *zRelease* and *zRunout*
 - runoutAngle: corresponding runout angle based on *deltaSXY* and *deltaZ*
 - runoutFound: flag if runout point was found (boolean)
+
+If *sfcChangeAnalysis* is True, additionally these outputs are provided (here resType is sfcChangeCum or sfcChange):
+
+- resTypeCrossMax: maximum (largest deposition) of the surface change in each cross section
+- resTypeCrossMeanDeposition: area weighted mean deposition in each cross section, averaged over the cells with
+  deposition (> 0), analogous to resTypeCrossMean of the other result types
+- resTypeCrossMin: minimum (largest erosion) of the surface change in each cross section
+- resTypeCrossMeanErosion: area weighted mean erosion in each cross section, averaged over the cells with erosion (< 0)
+- minresTypeCrossMin, maxresTypeCrossMax: overall largest erosion and largest deposition
+- resTypeCrossMeanTotal: area weighted mean total (net) change in each cross section, erosion and deposition with
+  their sign, averaged over all changed cells (< 0 net erosion, > 0 net deposition)
+- resTypeCrossMaxTotal: largest total change in each cross section, i.e. the largest erosion or the largest
+  deposition, whichever is larger in magnitude (with its sign)
+
+If *massAnalysis* is True, additionally these outputs are provided (for resType massEntCum, massDetCum and
+massStopCum, mass per area):
+
+- resTypeCrossMax, resTypeCrossMean: maximum and area weighted mean (over the cells with mass) in each cross section
+- maxresTypeCrossMax: overall maximum
+- resTypeTotal: total mass (kg) in the transformed domain
+- massChangeCum + CrossMax, CrossMin, CrossMeanDeposition, CrossMeanErosion, CrossMeanTotal, CrossMaxTotal,
+  maxmassChangeCumCrossMax and minmassChangeCumCrossMin: the net mass change per area (detrained + stopped -
+  entrained) analysed as the surface change
+- flowMassCrossMax, flowMassCrossMean: maximum and area weighted mean (over the cells with flow) peak flowing
+  mass per area (pft times rho) in each cross section (kg/m²)
+- maxflowMassCrossMax: overall maximum peak flowing mass per area (kg/m²)
 
 If reference data sets are included in analysis, additionally these outputs are provided:
 

@@ -1413,6 +1413,8 @@ def initializeSimulation(cfg, outDir, demOri, inputSimLines, logName):
 
     # surfacic entrainment mass available (unit kg/m²)
     fields["entrMassRaster"] = entrMassRaster
+    # entrainable mass after the last surface adaptation (used to derive the eroded depth in adaptDEM)
+    fields["entrMassRasterPrev"] = entrMassRaster.copy()
     fields["entrEnthRaster"] = entrEnthRaster
     fields["entrDepth"] = entrDepthRaster
     fields["demNotErodableRaster"] = demNotErodableRaster
@@ -1802,7 +1804,6 @@ def initializeFields(cfg, dem, particles, releaseLine):
     fields["Vx"] = np.zeros((nrows, ncols))  # velocity in x direction [m/s]
     fields["Vy"] = np.zeros((nrows, ncols))  # velocity in y direction [m/s]
     fields["Vz"] = np.zeros((nrows, ncols))  # velocity in z direction [m/s]
-    fields["dmDet"] = np.zeros((nrows, ncols))  # flowing mass change due to detrainment [kg]
     fields["mStop"] = np.zeros((nrows, ncols))  # mass stopped in this time step [kg] (<= 0)
     fields["mDet"] = np.zeros((nrows, ncols))  # mass detrained in this time step [kg] (<= 0)
     fields["FTStop"] = np.zeros((nrows, ncols))  # flow thickness that is stopped [m]
@@ -1812,6 +1813,10 @@ def initializeFields(cfg, dem, particles, releaseLine):
     fields["sfcChangeCum"] = np.zeros((nrows, ncols))  # total depth that changed the surface [m]
     fields["demAdapted"] = np.zeros((nrows, ncols))  # adapted topography [m]
     fields["timeInfo"] = np.zeros((nrows, ncols))  # first time
+    # cumulated entrained, detrained and stopped mass [kg] (>= 0)
+    fields["massEntCum"] = np.zeros((nrows, ncols))
+    fields["massDetCum"] = np.zeros((nrows, ncols))
+    fields["massStopCum"] = np.zeros((nrows, ncols))
     # for optional fields, initialize with dummys (minimum size array). The cython functions then need something
     # even if it is empty to run properly
     if ("TA" in resTypes) or ("pta" in resTypes):
@@ -2469,6 +2474,8 @@ def DFAIterate(cfg, particles, fields, dem, inputSimLines, outDir, cuSimName, si
         "initial mass": massTotal[0],
         "entrained mass": np.sum(massEntrained),
         "detrained mass": np.sum(massDetrained),
+        # volume of the entrained mass at rhoEnt; if entrainableDeposition is True, entrained
+        # deposits (density rho) are included, so this volume is only an approximation - the mass is exact
         "entrained volume": (np.sum(massEntrained) / cfgGen.getfloat("rhoEnt")),
         "pfvTimeMax": pfvTimeMax,
         "massInitialized": massInitialized,
@@ -2526,7 +2533,7 @@ def DFAIterate(cfg, particles, fields, dem, inputSimLines, outDir, cuSimName, si
         outHydDF.to_csv(outHydPath / f"outputHydrographDF_{simHash}.csv")
         # plot output hydrograph
         debF.outputHydrographPlot(outHydDF, cfgGen, simHash=simHash)
-    
+
     if cfg["EXPORTS"].getboolean("exportData"):
         exportFields(cfg, t, fields, dem, outDir, cuSimName, TSave="final")
 
@@ -2815,7 +2822,14 @@ def computeEulerTimeStep(
     startTime = time.time()
     # loop version of the compute force
     log.debug("Compute Force C")
+    # computeForceC removes the entrained mass from the entrainable mass per m² (in place)
+    entrMassBefore = fields["entrMassRaster"].copy()
+
     particles, force, fields = DFAfunC.computeForceC(cfg, particles, fields, dem, frictType, entrType, resistanceType)
+
+    massEnt = np.maximum(entrMassBefore - fields["entrMassRaster"], 0.0) * dem["areaRaster"]
+    fields["massEntCum"] = fields["massEntCum"] + massEnt
+
     tCPUForce = time.time() - startTime
     tCPU["timeForce"] = tCPU["timeForce"] + tCPUForce
     # compute lateral force (SPH component of the calculation)
@@ -2882,6 +2896,9 @@ def computeEulerTimeStep(
     if fields["computeTA"]:
         particles = DFAfunC.computeTrajectoryAngleC(particles, zPartArray0)
     particles, fields = DFAfunC.updateFieldsC(cfg, particles, dem, fields)
+    # mass detrained and stopped in this time step (mDet, mStop <= 0: change of the flowing mass)
+    fields["massDetCum"] = fields["massDetCum"] - fields["mDet"]
+    fields["massStopCum"] = fields["massStopCum"] - fields["mStop"]
 
     # update field that indicates when cell was first affected by mass
     fields = com1DFATools.updateTimeField(fields, particles["t"])
@@ -3241,10 +3258,13 @@ def exportFields(
         resTypes = resTypesForced
     for resType in resTypes:
         if resType == "FTDet":
-            dmDet = fields["dmDet"]
-            resField = dmDet / (cfg["GENERAL"].getfloat("rho") * dem["areaRaster"])
+            # cumulated detrained thickness (<= 0, change of the flow thickness), 0.0 - x avoids -0.0
+            resField = -fields["massDetCum"] / (cfg["GENERAL"].getfloat("rho") * dem["areaRaster"])
         elif TSave == "final" and resType == "sfcChange":
             resField = fields["sfcChangeCum"]
+        elif resType in ["massEntCum", "massDetCum", "massStopCum"]:
+            # cumulated mass [kg] to mass per area [kg/m²]
+            resField = fields[resType] / dem["areaRaster"]
         else:
             resField = fields[resType]
         if resType == "ppr":
@@ -4023,12 +4043,12 @@ def adaptDEM(dem, fields, cfg):
         fields dictionary containing:
             FTDet (flow thickness change due to detrainment >= 0)
             FTStop (flow thickness change due to stopping >= 0)
-            FTEnt (flow thickness change due to entrainment <= 0)
             mStop (stopped mass <=0)
             mDet (detrained mass <=0)
             sfcChangeCum (so far changed surface)
             entrDepth (entrainable depth that is on top of the not erodable topography)
-            entrMassRaster (entrainable mass)
+            entrMassRaster (entrainable mass per m², already reduced by entrainment in this time step)
+            entrMassRasterPrev (entrainable mass per m² after the last call of adaptDEM)
             demNotErodableRaster (topography that is not erodable)
     cfg: dict
         configuration settings
@@ -4044,11 +4064,15 @@ def adaptDEM(dem, fields, cfg):
     # mass and thickness change within the timestep
     FTDet = fields["FTDet"]  # >= 0
     FTStop = fields["FTStop"]  # >= 0
-    FTEnt = fields["FTEnt"]  # <= 0
     mStop = fields["mStop"]  # <= 0
     mDet = fields["mDet"]  # <= 0
+    # entrainable mass [kg/m²] after the last call of adaptDEM; since then it was only reduced by
+    # entrainment (computeForceC). Fallback: no entrainment happened since then
+    entrMassPrev = fields.get("entrMassRasterPrev", fields["entrMassRaster"])
+    entrMassNow = fields["entrMassRaster"]
+    entrMassChanged = not np.array_equal(entrMassPrev, entrMassNow)
 
-    if np.all(FTDet == 0) and np.all(FTEnt == 0) and np.all(FTStop == 0):
+    if np.all(FTDet == 0) and np.all(FTStop == 0) and not entrMassChanged:
         # if there are no thickness changes, topography is not modified
         return dem, fields
 
@@ -4074,21 +4098,38 @@ def adaptDEM(dem, fields, cfg):
         ZDEMadapt += depthDet
         sfcChange += depthDet
     if cfg.getboolean("adaptSfcEntrainment"):
-        # compute thickness to depth
-        depthEnt = FTEnt / NzNormed
+        # entrained mass per m² since the last call
+        entrMassRemoved = np.maximum(entrMassPrev - entrMassNow, 0.0)
+        # mass per m² to thickness (rhoEnt) and thickness to depth
+        depthEnt = -entrMassRemoved / cfg.getfloat("rhoEnt") / NzNormed
         ZDEMadapt += depthEnt
         sfcChange += depthEnt
     if cfg.getboolean("entrainableDeposition"):
-        hErodable = copy.deepcopy(fields["entrDepth"])
-        hErodable += depthStop
-        hErodable += depthDet
-        hErodable += depthEnt
+        # the erodable layer can consist of the initial entrainment layer (rhoEnt) and deposited mass (rho),
+        # hence depth and mass are not linked by one density. The entrained mass was already removed from
+        # entrMassRaster (computeForceC), the erodable depth is reduced by the same fraction as the mass:
+        # mass and depth of the erodable layer stay consistent and the depth can not become negative
+
+        fracEntrained = np.divide(
+            entrMassPrev - entrMassNow,
+            entrMassPrev,
+            out=np.zeros_like(entrMassNow),
+            where=entrMassPrev > 0,
+        )
+        fracEntrained = np.clip(fracEntrained, 0.0, 1.0)
+        depthEnt = -fields["entrDepth"] * fracEntrained
+        hErodable = fields["entrDepth"] + depthEnt + depthStop + depthDet
         ZDEMadapt = fields["demNotErodableRaster"].copy() + hErodable
+        sfcChange = depthStop + depthDet + depthEnt
         fields["entrDepth"] = hErodable
-        # the entrained mass is considered in DFAFunctionsCython.pyx
-        # entrMassRaster shows mass per m²
-        fields["entrMassRaster"] -= mStop / dem['areaRaster']
-        fields["entrMassRaster"] -= mDet / dem['areaRaster']
+        # stopped and detrained mass become entrainable (only if they also adapt the surface)
+        # entrMassRaster is mass per m², mStop and mDet are <= 0
+        entrMassNew = entrMassNow.copy()
+        if cfg.getboolean("adaptSfcStopped"):
+            entrMassNew -= mStop / dem["areaRaster"]
+        if cfg.getboolean("adaptSfcDetrainment"):
+            entrMassNew -= mDet / dem["areaRaster"]
+        fields["entrMassRaster"] = entrMassNew
 
     # topography the normals and area of the DEM were computed with
     ZDEMNormals = dem.get("rasterDataNormals", ZDEM)
@@ -4100,11 +4141,21 @@ def adaptDEM(dem, fields, cfg):
     # since they were computed the last time
     if np.any(abs(ZDEMadapt - ZDEMNormals) > cfg.getfloat("thresholdAdaptSfc")):
         num = cfg.getfloat("methodMeshNormal")
+        areaOld = dem["areaRaster"].copy()
         dem = geoTrans.getNormalMesh(dem, num=num)
         dem = DFAtls.getAreaMesh(dem, num)
         dem["rasterDataNormals"] = ZDEMadapt
+        # mass conservation: entrMassRaster is mass per m², the mass of a cell has to stay the same
+        # when the cell area changes
+        areaRatio = np.divide(
+            areaOld, dem["areaRaster"], out=np.ones_like(areaOld), where=dem["areaRaster"] > 0
+        )
+        fields["entrMassRaster"] = fields["entrMassRaster"] * areaRatio
     else:
         dem["rasterDataNormals"] = ZDEMNormals
+
+    # entrainable mass after this surface adaptation; until the next call only entrainment changes it
+    fields["entrMassRasterPrev"] = fields["entrMassRaster"].copy()
 
     fields["sfcChange"] = sfcChange
     fields["sfcChangeCum"] = sfcChangeCum + sfcChange

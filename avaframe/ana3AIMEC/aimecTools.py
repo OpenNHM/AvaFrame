@@ -545,6 +545,30 @@ def checkAIMECinputs(cfgSetup, pathDict, inputsDF):
     if runoutResType not in resTypesWanted:
         resTypesWanted.append(runoutResType)
 
+    # entrained, detrained and stopped mass (com1DFA result types) and peak flowing mass (pft * rho of the
+    # simulation) along the thalweg
+    if cfgSetup.getboolean("massAnalysis", fallback=False):
+        massResTypes = ["massEntCum", "massDetCum", "massStopCum"]
+        missing = [rt for rt in massResTypes if rt not in baseResTypeList]
+        if missing:
+            message = "massAnalysis requires the result types %s for all simulations, missing: %s" % (
+                ", ".join(massResTypes),
+                ", ".join(missing),
+            )
+            log.error(message)
+            raise FileNotFoundError(message)
+        if "rho" not in inputsDF.columns or pd.to_numeric(inputsDF["rho"], errors="coerce").isna().any():
+            message = "massAnalysis requires the flow density rho of all simulations (configuration)"
+            log.error(message)
+            raise FileNotFoundError(message)
+        if cfgSetup["massCrossType"].lower() not in ["max", "mean"]:
+            message = "massCrossType must be Max or Mean, got: %s" % cfgSetup["massCrossType"]
+            log.error(message)
+            raise ValueError(message)
+        if "pft" not in resTypesWanted:
+            resTypesWanted.append("pft")
+        log.info("Analyzing the entrained, detrained, stopped and peak flowing mass along the thalweg")
+
     # check that all wanted base types are available for all sims
     diff = [rt for rt in resTypesWanted if rt not in baseResTypeList]
     if diff:
@@ -564,6 +588,21 @@ def checkAIMECinputs(cfgSetup, pathDict, inputsDF):
         "Analyzing %s results types. Runout based on %s result type"
         % (pathDict["resTypeList"], runoutResType)
     )
+
+    # surface change along the thalweg: sfcChangeCum, or sfcChange (its peak file is also the cumulated change)
+    if cfgSetup.getboolean("sfcChangeAnalysis", fallback=False):
+        sfcResTypes = [rt for rt in ["sfcChangeCum", "sfcChange"] if rt in baseResTypeList]
+        if not sfcResTypes:
+            message = "sfcChangeAnalysis requires the result type sfcChangeCum (or sfcChange) for all simulations, "
+            log.error(message)
+            raise FileNotFoundError(message)
+        if cfgSetup["sfcChangeCrossType"].lower() not in ["max", "mean"]:
+            message = "sfcChangeCrossType must be Max or Mean, got: %s" % cfgSetup["sfcChangeCrossType"]
+            log.error(message)
+            raise ValueError(message)
+        pathDict["sfcChangeResType"] = sfcResTypes[0]
+        log.info("Analyzing the surface change along the thalweg based on %s" % sfcResTypes[0])
+
     return pathDict
 
 
@@ -1382,6 +1421,227 @@ def analyzeField(simRowHash, rasterTransfo, transformedRaster, dataType, resAnal
     resAnalysisDF.loc[simRowHash, "max" + dataType + "CrossMax"] = maxaCrossMax
     resAnalysisDF.at[simRowHash, dataType + "CrossMax"] = aCrossMax
     resAnalysisDF.at[simRowHash, dataType + "CrossMean"] = aCrossMean
+
+    return resAnalysisDF
+
+
+def analyzeSfcChange(simRowHash, rasterTransfo, transformedRaster, resType, resAnalysisDF):
+    """analyze the transformed surface change field (erosion < 0, deposition > 0) in each cross section
+
+    Same as analyzeField: the max and the area weighted mean in each cross section and the overall max are
+    computed with getMaxMeanValues. Deposition (> 0) and erosion (< 0) are analysed separately.
+    Additionally the total (net) change, erosion and deposition together with their sign, is analysed.
+    Cells outside of the original raster (nan) are ignored.
+
+    Parameters
+    ----------
+    simRowHash: str
+        simulation dataframe hash
+    rasterTransfo: dict
+        transformation information, used: rasterArea
+    transformedRaster: 2D numpy array
+        surface change raster after transformation (rows along s, columns along l)
+    resType: str
+        result type of the surface change (sfcChangeCum or sfcChange)
+    resAnalysisDF: dataFrame
+        result dataFrame to be updated
+
+    Returns
+    -------
+    resAnalysisDF: dataFrame
+        updated with:
+            -resTypeCrossMax: 1D numpy array
+                maximum (largest deposition) in each cross section
+            -resTypeCrossMeanDeposition: 1D numpy array
+                area weighted mean deposition (over the cells with deposition) in each cross section
+            -maxresTypeCrossMax: float
+                overall maximum (largest deposition)
+            -resTypeCrossMin: 1D numpy array
+                minimum (largest erosion) in each cross section
+            -resTypeCrossMeanErosion: 1D numpy array
+                area weighted mean erosion (over the cells with erosion, <= 0) in each cross section
+            -minresTypeCrossMin: float
+                overall minimum (largest erosion)
+            -resTypeCrossMeanTotal: 1D numpy array
+                area weighted mean total (net) change, erosion and deposition with their sign, over all changed
+                cells in each cross section
+            -resTypeCrossMaxTotal: 1D numpy array
+                largest total change in each cross section: largest erosion or largest deposition, whichever is
+                larger in magnitude (with its sign)
+    """
+    rasterArea = rasterTransfo["rasterArea"]
+    log.debug("Analyzing %s" % (resType))
+
+    # deposition: max and mean of the positive values in each cross section, as in analyzeField
+    maxCrossMax, sfcCrossMax, sfcCrossMeanDep = getMaxMeanValues(transformedRaster, rasterArea)
+    # erosion: same for the negated field, back to negative values
+    minCrossMin, sfcCrossMin, sfcCrossMeanEro = [
+        -values for values in getMaxMeanValues(-transformedRaster, rasterArea)
+    ]
+    # total (net) change: erosion and deposition with their sign, area weighted mean over all changed cells
+    sfcNoNan = np.nan_to_num(transformedRaster)
+    changedArea = np.where(sfcNoNan != 0, rasterArea, 0.0)
+    areaSum = np.nansum(changedArea, axis=1)
+    areaSum = np.where(areaSum > 0, areaSum, 1)
+    sfcCrossMeanTotal = np.nansum(sfcNoNan * changedArea, axis=1) / areaSum
+    # largest total change: largest erosion or largest deposition, whichever is larger in magnitude
+    sfcCrossMaxTotal = np.where(np.abs(sfcCrossMin) > np.abs(sfcCrossMax), sfcCrossMin, sfcCrossMax)
+
+    resAnalysisDF = setCrossSectionResults(
+        resAnalysisDF,
+        simRowHash,
+        {
+            resType + "CrossMax": sfcCrossMax,
+            resType + "CrossMeanDeposition": sfcCrossMeanDep,
+            resType + "CrossMin": sfcCrossMin,
+            resType + "CrossMeanErosion": sfcCrossMeanEro,
+            resType + "CrossMeanTotal": sfcCrossMeanTotal,
+            resType + "CrossMaxTotal": sfcCrossMaxTotal,
+        },
+    )
+    resAnalysisDF.loc[simRowHash, "max" + resType + "CrossMax"] = maxCrossMax
+    resAnalysisDF.loc[simRowHash, "min" + resType + "CrossMin"] = minCrossMin
+
+    log.info(
+        "%s in the cross sections: largest erosion (< 0) %.2f, largest deposition (> 0) %.2f"
+        % (resType, minCrossMin, maxCrossMax)
+    )
+
+    return resAnalysisDF
+
+
+def setCrossSectionResults(resAnalysisDF, simRowHash, crossResults):
+    """write 1D arrays (one value per cross section) to the result dataFrame
+
+    Columns that do not exist yet are created with dtype object, so that they can hold arrays
+
+    Parameters
+    ----------
+    resAnalysisDF: dataFrame
+        result dataFrame to be updated
+    simRowHash: str
+        simulation dataframe hash
+    crossResults: dict
+        column name: 1D numpy array
+
+    Returns
+    -------
+    resAnalysisDF: dataFrame
+        updated result dataFrame
+    """
+    for name, values in crossResults.items():
+        if name not in resAnalysisDF.columns:
+            resAnalysisDF[name] = np.nan
+            resAnalysisDF[name] = resAnalysisDF[name].astype(object)
+        resAnalysisDF.at[simRowHash, name] = values
+    return resAnalysisDF
+
+
+def analyzeMassChange(simRowHash, rasterTransfo, massRasters, resAnalysisDF):
+    """analyze the transformed cumulated entrained, detrained and stopped mass per area in each cross section
+
+    For each of massEntCum, massDetCum and massStopCum (mass per area, >= 0) the max and the area weighted
+    mean (over the cells with mass) in each cross section and the overall max are computed as in
+    analyzeField, and the total mass in the transformed domain. The net mass change per area (detrained +
+    stopped - entrained: < 0 net entrainment, > 0 net deposition) is analysed as the surface change (see
+    analyzeSfcChange), named massChangeCum.
+    Cells outside of the original raster (nan) are ignored.
+
+    Parameters
+    ----------
+    simRowHash: str
+        simulation dataframe hash
+    rasterTransfo: dict
+        transformation information, used: rasterArea
+    massRasters: dict
+        transformed rasters (rows along s, columns along l) of massEntCum, massDetCum and massStopCum (kg/m²)
+    resAnalysisDF: dataFrame
+        result dataFrame to be updated
+
+    Returns
+    -------
+    resAnalysisDF: dataFrame
+        updated with, for resType massEntCum, massDetCum and massStopCum:
+            -resTypeCrossMax: 1D numpy array
+                maximum mass per area in each cross section
+            -resTypeCrossMean: 1D numpy array
+                area weighted mean mass per area (over the cells with mass) in each cross section
+            -maxresTypeCrossMax: float
+                overall maximum mass per area
+            -resTypeTotal: float
+                total mass (kg) in the transformed domain
+        the massChangeCum results of analyzeSfcChange (CrossMax, CrossMin, CrossMeanDeposition,
+        CrossMeanErosion, CrossMeanTotal, CrossMaxTotal, maxmassChangeCumCrossMax, minmassChangeCumCrossMin)
+    """
+    rasterArea = rasterTransfo["rasterArea"]
+    massResTypes = ["massEntCum", "massDetCum", "massStopCum"]
+
+    for resType in massResTypes:
+        massRaster = massRasters[resType]
+        maxCrossMax, massCrossMax, massCrossMean = getMaxMeanValues(massRaster, rasterArea)
+        crossResults = {
+            resType + "CrossMax": massCrossMax,
+            resType + "CrossMean": massCrossMean,
+        }
+        resAnalysisDF = setCrossSectionResults(resAnalysisDF, simRowHash, crossResults)
+        resAnalysisDF.loc[simRowHash, "max" + resType + "CrossMax"] = maxCrossMax
+        resAnalysisDF.loc[simRowHash, resType + "Total"] = np.nansum(massRaster * rasterArea)
+
+    netRaster = massRasters["massDetCum"] + massRasters["massStopCum"] - massRasters["massEntCum"]
+    resAnalysisDF = analyzeSfcChange(simRowHash, rasterTransfo, netRaster, "massChangeCum", resAnalysisDF)
+
+    log.info(
+        "Mass in the transformed domain: entrained %.4g kg, detrained %.4g kg, stopped %.4g kg"
+        % tuple(resAnalysisDF.loc[simRowHash, resType + "Total"] for resType in massResTypes)
+    )
+
+    return resAnalysisDF
+
+
+def analyzeFlowMass(simRowHash, rasterTransfo, pftRaster, rho, resAnalysisDF):
+    """analyze the peak flowing mass (pft * rho) in each cross section along the thalweg
+
+    As for the entrained, detrained and stopped mass (see analyzeMassChange): the max and the area weighted
+    mean (over the cells with flow) of the peak flowing mass per area pft * rho in each cross section are
+    computed (see getMaxMeanValues).
+
+    Parameters
+    ----------
+    simRowHash: str
+        simulation dataframe hash
+    rasterTransfo: dict
+        transformation information, used: rasterArea
+    pftRaster: 2D numpy array
+        transformed peak flow thickness raster (rows along s, columns along l)
+    rho: float
+        flow density of the simulation (kg/m³)
+    resAnalysisDF: dataFrame
+        result dataFrame to be updated
+
+    Returns
+    -------
+    resAnalysisDF: dataFrame
+        updated with:
+            -flowMassCrossMax: 1D numpy array
+                maximum peak flowing mass per area in each cross section (kg/m²)
+            -flowMassCrossMean: 1D numpy array
+                area weighted mean peak flowing mass per area (over the cells with flow) in each cross
+                section (kg/m²)
+            -maxflowMassCrossMax: float
+                overall maximum peak flowing mass per area (kg/m²)
+    """
+    flowMassRaster = pftRaster * rho
+    maxCrossMax, flowMassCrossMax, flowMassCrossMean = getMaxMeanValues(
+        flowMassRaster, rasterTransfo["rasterArea"]
+    )
+
+    crossResults = {
+        "flowMassCrossMax": flowMassCrossMax,
+        "flowMassCrossMean": flowMassCrossMean,
+    }
+    resAnalysisDF = setCrossSectionResults(resAnalysisDF, simRowHash, crossResults)
+    resAnalysisDF.loc[simRowHash, "maxflowMassCrossMax"] = maxCrossMax
+    log.info("Peak flowing mass along the thalweg: max %.4g kg/m²" % maxCrossMax)
 
     return resAnalysisDF
 
