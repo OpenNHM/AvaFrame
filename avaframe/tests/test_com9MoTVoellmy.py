@@ -371,3 +371,139 @@ def test_com9MoTVoellmyIntegrationRun(tmp_path, caplog):
     cfgDir = avaDir / "Outputs" / "com9MoTVoellmy" / "configurationFiles"
     rcfFiles = sorted(cfgDir.glob("*.rcf"))
     assert len(rcfFiles) >= 1, f"No RCF files found in {cfgDir}"
+
+
+# keys of the upstream input_template_Voellmy_2026-11-23.rcf, in order
+rcfTemplateKeys = [
+    "MoT-Voellmy input file version",
+    "Area of Interest",
+    "UTM zone",
+    "EPSG geodetic datum code",
+    "Run name",
+    "Grid filename",
+    "Release depth filename",
+    "Tree number density filename",
+    "Tree diameter filename",
+    "Start velocity u filename",
+    "Start velocity v filename",
+    "Output filename root",
+    "Output format",
+    "Gravitational acceleration (m/s^2)",
+    "Ambient density (kg/m^3)",
+    "Flow density (kg/m^3)",
+    "Bed density (kg/m^3)",
+    "Deposit density (kg/m^3)",
+    "Rheology",
+    "Dry-friction coefficient (-)",
+    "Turbulent drag coefficient (-)",
+    "Effective drag height (m)",
+    "Cohesion mode",
+    "Cohesion (Pa)",
+    "Centrifugal limit (m/s^2)",
+    "Passive earth-pressure coeff. (-)",
+    "Forest effects",
+    "Modulus of rupture (MPa)",
+    "Forest decay coefficient (m/s)",
+    "Entrainment",
+    "Bed depth (m)",
+    "Bed shear strength (Pa)",
+    "Bed friction coefficient (-)",
+    "Comminution energy (J/kg)",
+    "Erosion coefficient (-)",
+    "Deposition",
+    "Evolving geometry",
+    "Simulation time (s)",
+    "Minimum time step (s)",
+    "Maximum time step (s)",
+    "Output interval (s)",
+    "Write velocity vectors",
+    "Write maximum pressure",
+    "Write instant. pressure",
+    "Minimum flow depth (m)",
+    "Minimum speed (m/s)",
+    "Minimum momentum fraction (%)",
+    "Initial CFL number (-)",
+]
+
+
+def _rcfInputs(found):
+    """default com9 config and input file info, with all optional input rasters found or missing"""
+    cfg = cfgUtils.getModuleConfig(com9MoTVoellmy)
+    cfg["GENERAL"]["simTypeActual"] = "entres"
+    cfg["INPUT"]["muFile"] = "RASTERS/a_mu.asc"
+    cfg["INPUT"]["kFile"] = "RASTERS/a_k.asc"
+    cfg["INPUT"]["resFile"] = "RES/a_nd.asc"
+    cfg["INPUT"]["bhdFile"] = "RASTERS/a_bhd.asc"
+    flag = "Yes" if found else "No"
+    entResInfo = {key: flag for key in ["mu", "k", "flagEnt", "tauC", "flagRes", "bhd"]}
+    entResInfo.update({"muRemeshed": "No", "kRemeshed": "No"})
+    return cfg, {"entResInfo": entResInfo}
+
+
+def _setRcf(cfg, inputSimFiles, tmp_path):
+    return com9MoTVoellmy.setRcfModelParameters(
+        cfg, inputSimFiles, tmp_path / "work", tmp_path / "Inputs", "b0.asc", "tauc.asc"
+    )
+
+
+@pytest.mark.parametrize("found", [True, False])
+def test_setRcfModelParameters_rcfKeysMatchTemplate(tmp_path, found):
+    """the written rcf has exactly the keys of the upstream template, in the same order"""
+    cfg, inputSimFiles = _rcfInputs(found)
+    rcfFile = tmp_path / "sim.rcf"
+    cfgUtils.cfgToRcf(_setRcf(cfg, inputSimFiles, tmp_path), rcfFile)
+
+    lines = [line for line in rcfFile.read_text().splitlines() if not line.startswith("#")]
+    assert [line[:40].strip() for line in lines] == rcfTemplateKeys
+    values = {line[:40].strip(): line[40:] for line in lines}
+    assert values["MoT-Voellmy input file version"] == "2026-11-23"
+    assert values["Bed depth (m)"] == "b0.asc"
+    assert values["Bed shear strength (Pa)"] == "tauc.asc"
+    # a number here would mean a vertical strength gradient
+    assert values["Bed friction coefficient (-)"] == "-"
+
+
+@pytest.mark.parametrize("found, expected", [(True, "TJEM"), (False, "none")])
+def test_setRcfModelParameters_entrainment(tmp_path, found, expected):
+    cfg, inputSimFiles = _rcfInputs(found)
+
+    assert _setRcf(cfg, inputSimFiles, tmp_path)["ENTRAINMENT"]["Entrainment"] == expected
+
+
+def test_setRcfModelParameters_invalidEntrainment(tmp_path):
+    cfg, inputSimFiles = _rcfInputs(True)
+    cfg["ENTRAINMENT"]["Entrainment"] = "TJEM"
+
+    with pytest.raises(AssertionError):
+        _setRcf(cfg, inputSimFiles, tmp_path)
+
+
+def test_setRcfModelParameters_inputRasters(tmp_path):
+    """friction and forest rasters end up as paths under the keys of the new format"""
+    cfg, inputSimFiles = _rcfInputs(True)
+
+    cfg = _setRcf(cfg, inputSimFiles, tmp_path)
+
+    inputsDir = tmp_path / "Inputs"
+    assert cfg["Physical_parameters"]["Dry-friction coefficient (-)"] == str(inputsDir / "RASTERS/a_mu.asc")
+    assert cfg["Physical_parameters"]["Turbulent drag coefficient (-)"] == str(inputsDir / "RASTERS/a_k.asc")
+    assert cfg["FOREST_EFFECTS"]["Forest effects"] == "yes"
+    assert cfg["File names"]["Tree number density filename"] == str(inputsDir / "RES/a_nd.asc")
+    assert cfg["File names"]["Tree diameter filename"] == str(inputsDir / "RASTERS/a_bhd.asc")
+
+
+def test_setRcfModelParameters_oldVersion(tmp_path):
+    """e.g. a local_ ini copied from the previous defaults"""
+    cfg, inputSimFiles = _rcfInputs(False)
+    cfg["Run information"]["MoT-Voellmy input file version"] = "2026-04-20"
+
+    with pytest.raises(ValueError, match="2026-11-23"):
+        _setRcf(cfg, inputSimFiles, tmp_path)
+
+
+def test_setRcfModelParameters_invalidParameters(tmp_path):
+    cfg, inputSimFiles = _rcfInputs(True)
+    cfg["Physical_parameters"]["Parameters"] = "constant"
+
+    with pytest.raises(AssertionError):
+        _setRcf(cfg, inputSimFiles, tmp_path)
