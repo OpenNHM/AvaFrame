@@ -1,10 +1,14 @@
 name: Require PR Checklist
 
 on:
-  pull_request:
+  # not pull_request: fork PRs get a read-only token there and cannot set a status.
+  # Safe as long as this workflow never checks out PR code.
+  pull_request_target:
     types: [opened, edited, synchronize, reopened]
-  workflow_dispatch:
 
+permissions:
+  pull-requests: read
+  statuses: write
 
 jobs:
   require-checklist:
@@ -12,5 +16,15 @@ jobs:
 
     steps:
       - uses: mheap/require-checklist-action@v2
+        id: checklist
+        continue-on-error: true
         with:
           requireChecklist: true
+
+      # pending blocks the merge like a failure does, but is not shown as one
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          STATE: ${{ steps.checklist.outcome == 'success' && 'success' || 'pending' }}
+        run: >
+          gh api "repos/$GITHUB_REPOSITORY/statuses/${{ github.event.pull_request.head.sha }}"
+          -f state="$STATE" -f context=checklist -f description="PR checklist: $STATE"
