@@ -21,7 +21,8 @@ import urllib.request
 
 upstreamRepo = "norwegian-geotechnical-institute/MoT-Voellmy"
 upstreamApi = f"https://api.github.com/repos/{upstreamRepo}"
-upstreamContents = f"{upstreamApi}/contents/"
+upstreamSourceDir = "src/MoT-Voellmy"
+upstreamContents = f"{upstreamApi}/contents/{upstreamSourceDir}"
 sourcePattern = re.compile(r"^MoT-Voellmy\..*\.c$")
 
 outputDir = os.path.dirname(os.path.abspath(__file__))
