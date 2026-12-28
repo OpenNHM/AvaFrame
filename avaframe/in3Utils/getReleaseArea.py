@@ -8,7 +8,7 @@
 import numpy as np
 import matplotlib.pyplot as plt
 from avaframe.in3Utils import generateTopo as gT
-import shapefile
+from avaframe.in2Trans import shpConversion as shpConv
 import logging
 import shutil
 import pathlib
@@ -170,7 +170,7 @@ def writeReleaseArea(xyPoints, demType, cfgR, outDir):
 
     # Write shp file - include endpoint =startpoint for polygon!
     releaseFileName = outDir / ('release%d%s' % (relNo, demType))
-    w = shapefile.Writer(str(releaseFileName))
+    w = shpConv.newShapefileWriter(releaseFileName)
     w.poly([[xy[0], xy[1], xy[2], xy[3], xy[4]]])
     w.field('ID', 'C', '40')
     w.field('Name', 'C', '40')

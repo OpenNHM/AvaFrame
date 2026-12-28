@@ -6,7 +6,6 @@ import pickle
 import pathlib
 import logging
 import datetime
-import shapefile
 import matplotlib
 import matplotlib.pyplot as plt
 import matplotlib as mpl
@@ -16,6 +15,7 @@ matplotlib.use('agg')
 
 # Local imports
 import avaframe.out3Plot.plotUtils as pU
+from avaframe.in2Trans import shpConversion as shpConv
 
 # create local logger
 log = logging.getLogger(__name__)
@@ -49,7 +49,7 @@ def writeABtoSHP(pathDict, resAB, smallAva='False'):
 
 
     # open shapefile writer with point shapetype
-    w = shapefile.Writer(str(saveOutFile), shapeType=1)
+    w = shpConv.newShapefileWriter(saveOutFile, shapeType=1)
 
     # set fields
     w.field('fid', 'N')

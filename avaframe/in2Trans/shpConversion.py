@@ -493,6 +493,28 @@ def extractFeature(featureIn, nFeature2Extract):
     return featureOut
 
 
+def newShapefileWriter(filePath, **kwargs):
+    """Create a shapefile writer that replaces an existing shapefile
+
+    Parameters
+    ----------
+    filePath: str or pathlib path
+        path of the shapefile, with or without suffix
+    kwargs:
+        passed on to shapefile.Writer
+
+    Returns
+    -------
+    writer : shapefile.Writer
+        writer for the new shapefile
+    """
+    filePath = pathlib.Path(filePath)
+    # pyshp >= 3.2 appends to existing files, so remove them first
+    for suffix in [".shp", ".shx", ".dbf"]:
+        filePath.with_suffix(suffix).unlink(missing_ok=True)
+    return shapefile.Writer(str(filePath), **kwargs)
+
+
 def writeLine2SHPfile(lineDict, lineName, fileName, header=""):
     """write a line to shapefile
 
@@ -520,7 +542,7 @@ def writeLine2SHPfile(lineDict, lineName, fileName, header=""):
     if header:
         line[:, 0] = line[:, 0] + header["xllcenter"]
         line[:, 1] = line[:, 1] + header["yllcenter"]
-    w = shapefile.Writer(fileName)
+    w = newShapefileWriter(fileName)
     w.field("name", "C")
     w.line([line])
     w.record(lineName)
@@ -545,7 +567,7 @@ def writePoint2SHPfile(pointDict, pointName, fileName):
         path where the point has been saved
     """
     fileName = str(fileName)
-    w = shapefile.Writer(fileName)
+    w = newShapefileWriter(fileName)
     w.field("name", "C")
     if isinstance(pointDict["x"], (float, np.float64)) and isinstance(pointDict["y"], (float, np.float64)):
         w.point(pointDict["x"], pointDict["y"])
@@ -585,7 +607,7 @@ def writeShapefile(outputPath, fields, fieldNames, features, srs=None):
     -------
     none
     """
-    with shapefile.Writer(str(outputPath)) as dst:
+    with newShapefileWriter(outputPath) as dst:
         for field in fields:
             dst.field(*field)
         for properties, geometry in features:
