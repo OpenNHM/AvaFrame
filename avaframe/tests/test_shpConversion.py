@@ -2,6 +2,8 @@
 import numpy as np
 import pathlib
 import pytest
+import shapefile
+from shapely.geometry import Polygon
 
 # Local imports
 import avaframe.in2Trans.rasterUtils as ascUtils
@@ -301,3 +303,27 @@ def test_writePoint2SHPfile(tmp_path):
     with pytest.raises(ValueError) as e:
         assert shpConv.writePoint2SHPfile(pointDict, "myPoint", pointpath)
     assert str(e.value) == "Length of pointDict is not allowed to exceed one"
+
+
+def test_writeLine2SHPfileOverwrites(tmp_path):
+    """Writing to an existing shapefile replaces its content"""
+    linePath = tmp_path / "line.shp"
+    lineDict = {"x": np.array([0, 1]), "y": np.array([0, 1])}
+    shpConv.writeLine2SHPfile(lineDict, "first", linePath)
+    shpConv.writeLine2SHPfile(lineDict, "second", linePath)
+
+    with shapefile.Reader(str(linePath)) as src:
+        assert len(src.shapes()) == 1
+        assert [list(record) for record in src.records()] == [["second"]]
+
+
+def test_writeShapefileOverwrites(tmp_path):
+    """Writing to an existing shapefile replaces its content"""
+    shpPath = tmp_path / "polygon.shp"
+    geometry = Polygon([(0, 0), (0, 1), (1, 1)])
+    for name in ["first", "second"]:
+        shpConv.writeShapefile(shpPath, [("name", "C")], ["name"], [({"name": name}, geometry)])
+
+    with shapefile.Reader(str(shpPath)) as src:
+        assert len(src.shapes()) == 1
+        assert [list(record) for record in src.records()] == [["second"]]
