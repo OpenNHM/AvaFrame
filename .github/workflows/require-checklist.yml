@@ -11,7 +11,7 @@ permissions:
   statuses: write
 
 jobs:
-  require-checklist:
+  update-checklist-status:
     runs-on: ubuntu-latest
 
     steps:
