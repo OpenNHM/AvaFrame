@@ -27,7 +27,7 @@ requires-python = ">=3.9,<3.14"
 dependencies = [
     "numpy<2.0", # numpy 2.0 introduces breaking changes in relation to qgis versions
     "salib", # this is the last aversion that works with numpy <2.
-    "pyshp>=3.0.3", # pin until 3.0.3 is out, there's a known bug for certain polygon types
+    "pyshp>=3.0.3,<3.2", # 3.2 appends to existing shapefiles instead of overwriting them
     "matplotlib",
     "scipy",
     "cmcrameri",
