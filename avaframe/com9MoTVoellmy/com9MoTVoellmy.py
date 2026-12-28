@@ -20,6 +20,9 @@ import avaframe.in3Utils.MoTUtils as mT
 # create a local logger
 log = logging.getLogger(__name__)
 
+# run configuration file format written by this module
+rcfVersion = "2026-11-23"
+
 
 def com9MoTVoellmyMain(cfgMain, cfgInfo=None):
     """Run MoT-Voellmy simulations using specified configurations.
@@ -183,6 +186,78 @@ def com9MoTVoellmyTask(rcfFile):
     return command
 
 
+def setRcfModelParameters(cfg, inputSimFiles, workInputDir, inputsDir, bedDepthName, bedShearName):
+    """Set friction, entrainment and forest parameters for the MoT-Voellmy rcf file
+
+    The friction and forest helpers in MoTUtils are shared with com8MoTPSA and use keys of the older
+    rcf format, their output is adapted here.
+
+    This function will have to be reworked once MoT-PSA also reads the rcf format 2026-11-23: the
+    adaptations can then move into the shared helpers.
+
+    Parameters
+    ----------
+    cfg : configparser.ConfigParser
+        Configuration of the current simulation
+    inputSimFiles : dict
+        Dictionary containing paths to input files and information on the available data
+    workInputDir : pathlib.Path
+        Work input directory of the current simulation
+    inputsDir : pathlib.Path
+        Path to avalancheDir/Inputs
+    bedDepthName : pathlib.Path or str
+        Path to the entrainment thickness raster
+    bedShearName : pathlib.Path or str
+        Path to the bed shear strength raster
+
+    Returns
+    -------
+    cfg : configparser.ConfigParser
+        Updated configuration, its rcf sections match the rcf file format
+    """
+    if cfg["Run information"]["MoT-Voellmy input file version"] != rcfVersion:
+        message = (
+            "com9MoTVoellmy requires MoT-Voellmy input file version %s - update your "
+            "local_com9MoTVoellmyCfg.ini from com9MoTVoellmyCfg.ini" % rcfVersion
+        )
+        log.error(message)
+        raise ValueError(message)
+
+    cfg["ENTRAINMENT"]["Bed depth (m)"] = str(bedDepthName)
+    cfg["ENTRAINMENT"]["Bed shear strength (Pa)"] = str(bedShearName)
+
+    # Parameters is not part of the rcf file, com1DFA uses it to check the extent of the mu and k rasters
+    if cfg["Physical_parameters"]["Parameters"] != "auto":
+        message = "Currently only available option is auto for %s" % (
+            '["Physical_parameters"]["Parameters"]'
+        )
+        log.error(message)
+        raise AssertionError(message)
+    # if _mu and _k files in avalancheDir/Inputs/RASTERS found - set paths to mu and k files
+    # if not found then mu and k are set constant to values provided in cfg
+    cfg = mT.setVariableFrictionParameters(cfg, inputSimFiles, workInputDir, inputsDir)
+    # the rcf format infers constant or variable from the values themselves
+    cfg.remove_option("Physical_parameters", "Parameters")
+
+    if cfg["ENTRAINMENT"]["Entrainment"] != "auto":
+        message = "Currently only available option is auto for %s" % ('["ENTRAINMENT"]["Entrainment"]')
+        log.error(message)
+        raise AssertionError(message)
+    cfg = mT.setVariableEntrainmentParameters(cfg, inputSimFiles, workInputDir, inputsDir)
+
+    # if a file in Inputs/RES is found (forest density info) and _bhd file in avalancheDir/Inputs/RASTERS
+    # found - set paths to nd and bhd files, if not found then forest effects are set to no
+    if cfg["FOREST_EFFECTS"]["Forest effects"] != "auto":
+        message = "Currently only available option is auto for %s" % ('["FOREST_EFFECTS"]["Forest effects"]')
+        log.error(message)
+        raise AssertionError(message)
+    cfg = mT.setVariableForestParameters(cfg, inputSimFiles, workInputDir, inputsDir)
+    cfg["File names"]["Tree number density filename"] = cfg["File names"]["Forest density filename"]
+    cfg.remove_option("File names", "Forest density filename")
+
+    return cfg
+
+
 def com9MoTVoellmyPreprocess(simDict, inputSimFiles, cfgMain):
     """Preprocess data for MoT-PSA simulations.
 
@@ -326,40 +401,9 @@ def com9MoTVoellmyPreprocess(simDict, inputSimFiles, cfgMain):
         cfg["Run information"]["Run name"] = cfgMain["MAIN"]["avalancheDir"]
         cfg["File names"]["Grid filename"] = str(pathlib.Path(inputsDir / cfg["INPUT"]["DEM"]))
         cfg["File names"]["Release depth filename"] = str(releaseName)
-        cfg["File names"]["Bed depth filename"] = str(bedDepthName)
-        cfg["File names"]["Bed shear strength filename"] = str(bedShearName)
         cfg["File names"]["Output filename root"] = str(workOutputDir)
 
-        # if _mu and _k files in avalancheDir/Inputs/RASTERS found - set paths to mu and k files
-        # if not found then mu and k are set constant to values provided in cfg
-        if cfg["Physical_parameters"]["Parameters"] == "auto":
-            cfg = mT.setVariableFrictionParameters(cfg, inputSimFiles, workInputDir, inputsDir)
-        else:
-            # TODO FSO allow for options constant and variable
-            message = "Currently only available option is auto for %s" % (
-                '["Physical_parameters"]["Parameters"]'
-            )
-            log.error(message)
-            raise AssertionError(message)
-
-        if cfg["ENTRAINMENT"]["Entrainment"] == "auto":
-            cfg = mT.setVariableEntrainmentParameters(cfg, inputSimFiles, workInputDir, inputsDir)
-        else:
-            message = "Currently only available option is auto for %s" % ('["ENTRAINMENT"]["Entrainment"]')
-            log.error(message)
-            raise AssertionError(message)
-
-        # if a file in Inputs/RES is found (forest density info) and _bhd file in avalancheDir/Inputs/RASTERS found - set paths to nd and bhd files
-
-        # if not found then forest effects are set to no
-        if cfg["FOREST_EFFECTS"]["Forest effects"] == "auto":
-            cfg = mT.setVariableForestParameters(cfg, inputSimFiles, workInputDir, inputsDir)
-        else:
-            message = "Currently only available option is auto for %s" % (
-                '["FOREST_EFFECTS"]["Forest effects"]'
-            )
-            log.error(message)
-            raise AssertionError(message)
+        cfg = setRcfModelParameters(cfg, inputSimFiles, workInputDir, inputsDir, bedDepthName, bedShearName)
 
         rcfFileName = cfgFileDir / (str(key) + ".rcf")
 

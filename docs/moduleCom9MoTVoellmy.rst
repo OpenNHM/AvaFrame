@@ -9,7 +9,7 @@ com9MoTVoellmy: NGI MoT-Voellmy
 (`MoT-Voellmy github repository <https://github.com/norwegian-geotechnical-institute/MoT-Voellmy>`_).
 
 More information and background can be found there as
-well `MoT-Voellmy Documentation <https://github.com/norwegian-geotechnical-institute/MoT-Voellmy/tree/main/Documentation>`_
+well `MoT-Voellmy Documentation <https://github.com/norwegian-geotechnical-institute/MoT-Voellmy/tree/main/docs>`_
 
 **This documentation covers issues related directly to running MoT-Voellmy with the help of AvaFrame**
 
@@ -30,7 +30,7 @@ Installation on Windows:
 Input
 ^^^^^
 
-For additional info, see also `NGI Documentation <https://github.com/norwegian-geotechnical-institute/MoT-Voellmy/blob/main/Documentation/MoT-Voellmy_use.md#raster-input-data>`_.
+For additional info, see also `NGI Documentation <https://github.com/norwegian-geotechnical-institute/MoT-Voellmy/blob/main/docs/MoT-Voellmy_use.md#raster-input-data>`_.
 
 Required is
 
@@ -56,11 +56,32 @@ And the following optional raster files, in the same specification as the DEM (e
 * k / Turbulent friction coefficient. If this is given, mu needs to be set as well.
 * b0 / Erodible snow depth. If this is given, tau_c needs to be set as well.
 * tau_c / Snow shear strength. If this is given, b0 needs to be set as well.
-* nd / Forest density. If this is given, bhd needs to be set as well.
-* bhd / Tree diameter. If this is given, nd needs to be set as well.
+* nd / Tree number density in trees per hectare of horizontally projected area. If this is given, bhd needs to be set
+  as well.
+* bhd / Average tree diameter in cm. If this is given, nd needs to be set as well.
 
 The `Destination Folder` should be empty!
 
+
+Model settings
+^^^^^^^^^^^^^^
+
+``com9MoTVoellmyCfg.ini`` follows the run configuration file (RCF) format 2026-11-23 of MoT-Voellmy. A ``local_``
+configuration file of an older format is rejected, copy it anew from ``com9MoTVoellmyCfg.ini``.
+
+New settings of this format, the defaults keep the physics of the previous format:
+
+* ``Ambient density (kg/m^3)``: buoyancy and drag of the ambient fluid, for subaqueous slides.
+* ``Rheology``: ``Voellmy`` or ``PCM``. With ``PCM``, ``Turbulent drag coefficient (-)`` is read as the drag
+  coefficient lambda in 1/m.
+* ``Cohesion mode``: ``none``, ``AvaFrame`` (independent of load) or ``RAMMS`` (depends on load), with the value
+  set in ``Cohesion (Pa)``.
+* ``Centrifugal limit (m/s^2)``: upper limit of the centrifugal acceleration, 0 switches centrifugal effects off.
+* ``Bed friction coefficient (-)``: keep ``-`` for a bed strength that is constant with depth. A number is read as
+  a vertical strength gradient and changes the entrainment results.
+* ``Comminution energy (J/kg)``: required by the file format, not used by TJEM.
+
+Entrainment uses the TJEM model of MoT-Voellmy if the entrainment inputs are available.
 
 
 Outputs
@@ -77,9 +98,12 @@ Binary
 ^^^^^^
 
 The MoT-Voellmy binary is compiled automatically during ``pip install`` and in released
-wheelsm, no manual steps needed. The build process fetches the latest C source from the
+wheels, no manual steps needed. The build process fetches the latest C source from the
 `upstream repository <https://github.com/norwegian-geotechnical-institute/MoT-Voellmy>`_
 and compiles it with ``gcc``.
+
+com9MoTVoellmy needs MoT-Voellmy v2026-11-23 or newer. Older binaries produce no results with the current run
+configuration file.
 
 To compile manually (e.g. after updating the upstream source):
 

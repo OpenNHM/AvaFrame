@@ -440,8 +440,7 @@ def test_setVariableEntrainmentParameters_withEntrainment(tmp_path):
     # Setup config
     cfg = configparser.ConfigParser()
     cfg["ENTRAINMENT"] = {
-        "Entrainment": "auto",
-        "Bed strength profile": "variable"
+        "Entrainment": "auto"
     }
     cfg["INPUT"] = {}
 
@@ -458,7 +457,8 @@ def test_setVariableEntrainmentParameters_withEntrainment(tmp_path):
 
     # Verify entrainment set to TJEM
     assert result["ENTRAINMENT"]["Entrainment"] == "TJEM"
-    assert result["ENTRAINMENT"]["Bed strength profile"] == "constant"
+    # not a key of the rcf format
+    assert "Bed strength profile" not in result["ENTRAINMENT"]
 
 
 def test_setVariableEntrainmentParameters_noEntrainment(tmp_path):
@@ -468,8 +468,7 @@ def test_setVariableEntrainmentParameters_noEntrainment(tmp_path):
     # Setup config
     cfg = configparser.ConfigParser()
     cfg["ENTRAINMENT"] = {
-        "Entrainment": "auto",
-        "Bed strength profile": "variable"
+        "Entrainment": "auto"
     }
     cfg["INPUT"] = {}
 
