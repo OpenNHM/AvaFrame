@@ -729,6 +729,11 @@ def performModelCalculation(nTiles, modelParameters, modelPaths, rasterAttribute
     """
 
     optList = []
+    # number of computed thalwegs and total number of thalwegs (release ids) of the whole
+    # simulation, logged by the numba engine (None if not used); shared by all tiles
+    thalwegProgress = fc.getThalwegProgress(
+        nTiles, modelParameters, modelPaths["tempDir"], rasterAttributes["nodata"]
+    )
 
     for i in range(nTiles[0] + 1):
         for j in range(nTiles[1] + 1):
@@ -741,6 +746,7 @@ def performModelCalculation(nTiles, modelParameters, modelPaths, rasterAttribute
                     rasterAttributes,
                     forestParams,
                     MPOptions,
+                    thalwegProgress,
                 )
             )
 

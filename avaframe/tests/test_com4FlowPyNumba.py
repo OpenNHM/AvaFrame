@@ -7,6 +7,7 @@ synthetic terrain (no flat-terrain routing ties, which are numerically
 knife-edge in both engines).
 """
 import logging
+import multiprocessing
 import pickle
 
 import numpy as np
@@ -342,6 +343,44 @@ def test_numba_matches_python_thalweg_queueGrowth(tmp_path, monkeypatch):
     assert (results["numba"][0][2] > 0).sum() > 8
 
 
+def _thalwegProgressMessages(caplog):
+    return [record.getMessage() for record in caplog.records
+            if record.getMessage().startswith("computed thalweg")]
+
+
+@pytest.mark.parametrize("initialQueueSize", [None, 8])
+def test_calculationNumba_thalwegProgressLog(tmp_path, caplog, monkeypatch, initialQueueSize):
+    """Without a shared counter the numba engine logs the number of computed thalwegs of the
+    chunk. With an initial queue size of 8, a queue overflow after the first thalweg re-runs
+    the chunk and saves it again; it is only counted once."""
+    if initialQueueSize is not None:
+        monkeypatch.setattr(flowCoreNumba, "_INITIAL_QUEUE_SIZE", initialQueueSize)
+    monkeypatch.setattr(flowCoreNumba, "_thalwegProgress", None)
+    caplog.set_level(logging.INFO, logger=flowCoreNumba.__name__)
+    dem = _make_dem()
+    pra, relId = _releaseAreas(dem, _THREE_AREAS)
+    args = _args(dem, pra, calcGeneration=True, relIdArray=relId, thalwegDir=tmp_path)
+    flowCoreNumba.calculationNumba(args)
+    assert _thalwegProgressMessages(caplog) == [
+        "computed thalweg: 1/3", "computed thalweg: 2/3", "computed thalweg: 3/3"]
+
+
+def test_calculationNumba_thalwegProgressLogSimulation(tmp_path, caplog, monkeypatch):
+    """With the counter shared by the pool workers (initThalwegProgress) the thalwegs are
+    counted over the whole simulation."""
+    monkeypatch.setattr(flowCoreNumba, "_thalwegProgress", None)
+    caplog.set_level(logging.INFO, logger=flowCoreNumba.__name__)
+    counter = multiprocessing.Value("i", 4)  # thalwegs computed in other chunks / tiles
+    flowCoreNumba.initThalwegProgress(counter, 9)
+    dem = _make_dem()
+    pra, relId = _releaseAreas(dem, _THREE_AREAS)
+    args = _args(dem, pra, calcGeneration=True, relIdArray=relId, thalwegDir=tmp_path)
+    flowCoreNumba.calculationNumba(args)
+    assert _thalwegProgressMessages(caplog) == [
+        "computed thalweg: 5/9", "computed thalweg: 6/9", "computed thalweg: 7/9"]
+    assert counter.value == 7
+
+
 def test_calculationNumba_thalwegUnsupportedSettings(tmp_path):
     dem = _make_dem()
     pra, relId = _releaseAreas(dem, _TWO_AREAS)
@@ -443,8 +482,9 @@ def test_calculationNumba_relIdDictOnlyForRelIdOutputs(tmp_path):
         flowCoreNumba.calculationNumba(args)
 
 
-def _runTile(tempDir, dem, pra, relId, engine, calcGeneration):
-    """Run flowCore.run() for one tile (in several chunks) with the relId outputs."""
+def _runTile(tempDir, dem, pra, relId, engine, calcGeneration, thalwegProgress=None, nCPU=1):
+    """Run flowCore.run() for one tile (in several chunks) with the relId outputs; thalwegs
+    per release area are computed if thalwegProgress is provided."""
     tempDir.mkdir()
     nRows, nCols = dem.shape
     np.save(tempDir / "dem_0_0.npy", dem)
@@ -459,13 +499,22 @@ def _runTile(tempDir, dem, pra, relId, engine, calcGeneration):
         "infraBool": False, "forestBool": False, "forestInteraction": False,
         "varUmaxBool": False, "varAlphaBool": False, "varExponentBool": False,
         "fluxDistOldVersionBool": False, "outputRelIdBool": True, "previewMode": False,
-        "calcGeneration": calcGeneration, "calcThalweg": False, "engine": engine,
+        "calcGeneration": calcGeneration, "calcThalweg": thalwegProgress is not None,
+        "engine": engine,
     }
     modelPaths = {"tempDir": tempDir, "outputFileList": _RELID_OUTPUTS}
+    if thalwegProgress is not None:
+        modelParameters.update({
+            "thalwegCenterOf": "['flux']", "thalwegVariables": "['x', 'y', 'z', 's', 'zDelta']",
+            "thalwegReleaseArea": True, "thalwegSaveRam": True, "videoRelId": "",
+            "videoDataVariable": "zDelta"})
+        modelPaths["thalwegDir"] = tempDir / "thalwegs"
+        modelPaths["thalwegDir"].mkdir()
     rasterAttributes = {"cellsize": 10.0, "nodata": -9999, "nrows": nRows, "ncols": nCols,
                         "xllcenter": 1000.0, "yllcenter": 2000.0}
-    MPOptions = {"nCPU": 1, "procPerCPU": 1, "maxChunks": 500, "chunkSize": 5}
-    flowCore.run((0, 0, modelParameters, modelPaths, rasterAttributes, None, MPOptions))
+    MPOptions = {"nCPU": nCPU, "procPerCPU": 1, "maxChunks": 500, "chunkSize": 5}
+    flowCore.run((0, 0, modelParameters, modelPaths, rasterAttributes, None, MPOptions,
+                  thalwegProgress))
 
 
 @pytest.mark.parametrize("calcGeneration", [True, False])
@@ -495,3 +544,19 @@ def test_numba_matches_python_relIdPolygon_relIdCount(tmp_path, caplog, calcGene
     assert np.array_equal(countRelId["numba"], countRelId["python"])
     assert '"PRA_id"' in geojson["numba"]
     assert countRelId["numba"].max() == 3
+
+
+@pytest.mark.parametrize("engine", ["numba", "python"])
+def test_run_thalwegProgressSharedByChunks(tmp_path, engine):
+    """flowCore.run() shares the thalweg counter of the simulation with the pool workers
+    (several chunks, two processes) and continues from the thalwegs of the previous tiles;
+    the python engine does not use it."""
+    dem = _make_dem()
+    pra, relId = _releaseAreas(dem, _THREE_AREAS)
+    thalwegProgress = {"nComputed": 2, "nTotal": 5}
+    tempDir = tmp_path / "tile"
+    _runTile(tempDir, dem, pra, relId, engine, True, thalwegProgress=thalwegProgress, nCPU=2)
+    assert sorted(f.name for f in (tempDir / "thalwegs").glob("thalwegData_*")) == [
+        "thalwegData_CoF_1.pickle", "thalwegData_CoF_2.pickle", "thalwegData_CoF_3.pickle"]
+    nComputed = 5 if engine == "numba" else 2
+    assert thalwegProgress == {"nComputed": nComputed, "nTotal": 5}

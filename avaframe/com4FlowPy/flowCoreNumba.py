@@ -604,6 +604,39 @@ def _forest_scalars(forestBool, forestParams):
 
 _THALWEG_KEYS = ("row", "col", "flux", "zdelta", "gamma", "travelLengthMax")
 
+# progress of the thalweg computation of the whole simulation: (shared counter of the
+# computed thalwegs, total number of thalwegs); set in the pool workers by
+# initThalwegProgress (see flowCore.run), None otherwise
+_thalwegProgress = None
+
+
+def initThalwegProgress(counter, nTotal):
+    """Pool initializer: share the counter of the computed thalwegs of the simulation with
+    the worker processes.
+
+    Parameters
+    -----------
+    counter: multiprocessing.Value
+        number of computed thalwegs of the simulation (shared between the processes)
+    nTotal: int
+        total number of thalwegs (release ids) of the simulation
+    """
+    global _thalwegProgress
+    _thalwegProgress = (counter, nTotal)
+
+
+def _logThalwegProgress(nComputedChunk, nTotalChunk):
+    """Log the number of computed thalwegs: of the whole simulation if the shared counter is
+    set (initThalwegProgress), else of the chunk."""
+    if _thalwegProgress is None:
+        nComputed, nTotal = nComputedChunk, nTotalChunk
+    else:
+        counter, nTotal = _thalwegProgress
+        with counter.get_lock():
+            counter.value += 1
+            nComputed = counter.value
+    log.info(f"computed thalweg: {nComputed}/{nTotal}")
+
 
 def _newThalwegAccumulator():
     """Return an empty accumulator for the thalweg values of one release area."""
@@ -789,6 +822,9 @@ def calculationNumba(args):
     With relIdPolygon or relIdCount in the outputs (and relIdBool), the release ids of
     the startcells reaching each cell are returned as startCellIdDict (res[12]), as in
     flowCore.calculation().
+
+    Every saved thalweg is logged as "computed thalweg: n/total", counted over the whole
+    simulation if the pool workers share a counter (initThalwegProgress), else per chunk.
     """
     dem_in = args[0]
     release = args[2]
@@ -860,6 +896,9 @@ def calculationNumba(args):
     row_list, col_list = removeInvalidStartCells(dem, row_list, col_list, nodata)
     if saveRelIdDict:
         relIdValues, relIdCodes = _startcellRelIdCodes(relIdArray, row_list, col_list)
+    if saveThalweg:
+        # number of thalwegs of this chunk: one per release id of the (valid) startcells
+        nThalwegs = _startcellRelIdCodes(relIdArray, row_list, col_list)[0].size
 
     ds_cellsize = (_DS * cellsize).astype(np.float64)
     distance = (_DS_TANBETA * cellsize).astype(np.float64)
@@ -873,6 +912,9 @@ def calculationNumba(args):
     # neighbour, plus (without calcGeneration) the second entry at the startcell position
     MAXP = 9
     MAXQ = _INITIAL_QUEUE_SIZE
+    # thalwegs already counted in the progress log (a re-run after a queue overflow saves
+    # the thalwegs again, but they are only counted once)
+    nThalwegsLogged = 0
     while True:
         # output arrays — dtypes/init identical to flowCore.calculation()
         zDeltaArray = np.zeros((H, W), dtype=np.float32)
@@ -918,6 +960,7 @@ def calculationNumba(args):
         qValues = {"row": q_r, "col": q_c, "flux": q_flux, "zdelta": q_zdelta,
                    "gamma": q_gamma, "travelLengthMax": q_mindist}
         accumulator = _newThalwegAccumulator()
+        nThalwegsComputed = 0
         if saveRelIdDict:
             relIdAccumulator = _newRelIdAccumulator(H * W)
 
@@ -979,7 +1022,10 @@ def calculationNumba(args):
                     _saveThalwegRelId(accumulator, dem_in, row_list[k], col_list[k],
                                       rasterAttributes, countArray, relId, pathParameters,
                                       thalwegParameters)
-                    log.info(f"Finished computing thalweg of PRA with ID {relId}")
+                    nThalwegsComputed += 1
+                    if nThalwegsComputed > nThalwegsLogged:
+                        nThalwegsLogged = nThalwegsComputed
+                        _logThalwegProgress(nThalwegsComputed, nThalwegs)
                     accumulator = _newThalwegAccumulator()
 
         if not overflow:

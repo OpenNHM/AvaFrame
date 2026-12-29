@@ -1909,6 +1909,57 @@ def test_removeInvalidStartCells():
     assert validRows == [] and validCols == []
 
 
+def test_countThalwegReleaseIds():
+    """ test that only the release ids of start cells that are computed are counted """
+    nodata = -9999
+    dem = np.ones((8, 8)) * 100.0
+    dem[5, 6] = nodata
+    release = np.zeros((8, 8))
+    relIdArray = np.zeros((8, 8))
+    release[1:3, 1:3] = 1  # release id 1, two release values
+    release[2, 2] = 5
+    relIdArray[1:3, 1:3] = 1
+    release[1, 5] = 1  # release id 2
+    relIdArray[1, 5] = 2
+    release[0, 3] = 1  # release id 3: only at the DEM edge -> not computed
+    relIdArray[0, 3] = 3
+    release[4, 5] = 1  # release id 4: only next to nodata -> not computed
+    relIdArray[4, 5] = 4
+    release[5, 2] = nodata  # no release cells
+    release[6, 2] = -1
+    release[6, 3] = np.nan
+    relIdArray[5:7, 2:4] = 6
+
+    assert flowCore.countThalwegReleaseIds(dem, release, relIdArray, nodata) == 2
+    assert flowCore.countThalwegReleaseIds(dem, np.zeros((8, 8)), relIdArray, nodata) == 0
+
+
+def test_getThalwegProgress(tmp_path):
+    """ test the total number of thalwegs (release ids) over all tiles for the numba engine """
+    nodata = -9999
+    dem = np.ones((8, 8)) * 100.0
+    for i, j, ids in ((0, 0, [1, 2]), (0, 1, [3]), (1, 0, []), (1, 1, [4, 5, 6])):
+        release = np.zeros((8, 8))
+        relIdArray = np.zeros((8, 8))
+        for k, relId in enumerate(ids):
+            release[2 + k, 2:4] = 1
+            relIdArray[2 + k, 2:4] = relId
+        np.save(tmp_path / f"dem_{i}_{j}.npy", dem)
+        np.save(tmp_path / f"init_{i}_{j}.npy", release)
+        np.save(tmp_path / f"relId_{i}_{j}.npy", relIdArray)
+
+    modelParameters = {"engine": "numba", "calcThalweg": True, "calcGeneration": True,
+                       "thalwegReleaseArea": True, "thalwegSaveRam": True}
+    thalwegProgress = flowCore.getThalwegProgress((1, 1), modelParameters, tmp_path, nodata)
+    assert thalwegProgress == {"nComputed": 0, "nTotal": 6}
+
+    # only used for the numba engine with thalwegs per release area (thalwegSaveRam)
+    for key, value in (("engine", "python"), ("calcThalweg", False), ("calcGeneration", False),
+                       ("thalwegReleaseArea", False), ("thalwegSaveRam", False)):
+        parameters = dict(modelParameters, **{key: value})
+        assert flowCore.getThalwegProgress((1, 1), parameters, tmp_path, nodata) is None
+
+
 def test_calculation_thalwegReleaseArea_lastStartcellNextToNodata(tmp_path):
     """ regression test: if the last start cell of a release area has nodata in its neighbourhood,
     the thalweg of this release area must still be saved on its own and not be merged into the

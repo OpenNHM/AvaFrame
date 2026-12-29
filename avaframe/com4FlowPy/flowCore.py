@@ -14,7 +14,7 @@ import psutil
 import time
 import pickle
 
-from multiprocessing import Pool
+from multiprocessing import Pool, Value
 
 from avaframe.com4FlowPy.flowClass import Cell
 from avaframe.com4FlowPy.flowPath import Path
@@ -108,6 +108,76 @@ def removeInvalidStartCells(dem, row_list, col_list, nodata):
         log.debug(f"{nRemoved} start cell(s) at the DEM edge or next to nodata cells are not computed")
 
     return validRows, validCols
+
+
+def countThalwegReleaseIds(dem, release, relIdArray, nodata):
+    """Count the release ids of the start cells of a tile that are computed, i.e. the number of
+    thalwegs per release area (thalwegReleaseArea) of the tile
+
+    Parameters
+    -----------
+    dem: numpy array
+        Digital Elevation Model of the tile
+    release: numpy array
+        release layer of the tile (every value > 0 is a release cell)
+    relIdArray: numpy array
+        release ids of the tile
+    nodata: float
+        nodata value of the DEM
+
+    Returns
+    -----------
+    nReleaseIds: int
+        number of release ids of the computed start cells
+    """
+    isRelease = (release > 0) & (release != nodata) & ~np.isnan(release)
+    rows, cols = np.where(isRelease)
+    rows, cols = removeInvalidStartCells(dem, rows, cols, nodata)
+    if len(rows) == 0:
+        return 0
+    nRelId = int(np.unique(relIdArray[np.asarray(rows), np.asarray(cols)]).size)
+    return nRelId
+
+
+def getThalwegProgress(nTiles, modelParameters, tempDir, nodata):
+    """Initialize the progress of the thalweg computation of the whole simulation, which is
+    logged by the numba engine ("computed thalweg: n/total") for thalwegs per release area
+
+    Parameters
+    -----------
+    nTiles: tuple
+        number of tiles
+    modelParameters: dict
+        model parameters
+    tempDir: pathlib path
+        folder with the tiles (dem, init and relId)
+    nodata: float
+        nodata value of the DEM
+
+    Returns
+    -----------
+    thalwegProgress: dict or None
+        nComputed: number of computed thalwegs (0), nTotal: number of release ids of all tiles;
+        None if the numba engine does not compute thalwegs per release area
+    """
+    numbaThalwegReleaseArea = (
+            modelParameters.get("engine", "python") == "numba"
+            and modelParameters["calcThalweg"]
+            and modelParameters["calcGeneration"]
+            and modelParameters["thalwegReleaseArea"]
+            and modelParameters["thalwegSaveRam"]
+    )
+    if not numbaThalwegReleaseArea:
+        return None
+
+    nTotal = 0
+    for i in range(nTiles[0] + 1):
+        for j in range(nTiles[1] + 1):
+            dem = np.load(tempDir / ("dem_%s_%s.npy" % (i, j)))
+            release = np.load(tempDir / ("init_%s_%s.npy" % (i, j)))
+            relIdArray = np.load(tempDir / ("relId_%s_%s.npy" % (i, j)))
+            nTotal += countThalwegReleaseIds(dem, release, relIdArray, nodata)
+    return {"nComputed": 0, "nTotal": nTotal}
 
 
 def split_release(release, pieces, relIdArray, calcThalweg):
@@ -225,6 +295,8 @@ def run(optTuple):
         - optTuple[4] (dict) - containing rasterAttributes
         - optTuple[5] (dict) - containing forestParameters
         - optTuple[6] (dict) - containing MPOptions
+        - optTuple[7] (dict, optional) - progress of the thalweg computation of the simulation
+          (see getThalwegProgress), updated with the thalwegs computed in this tile
 
     """
 
@@ -357,6 +429,7 @@ def run(optTuple):
     # fall back to the Python engine for settings the numba engine does not implement
     engine = optTuple[2].get("engine", "python")
     calcFunc = calculation
+    poolOptions = {}
     if engine == "numba":
         unsupported = getNumbaUnsupportedSettings(
             infraBool, previewMode, outputs, calcThalweg, thalwegParameters
@@ -366,9 +439,17 @@ def run(optTuple):
                         "for this run" % ", ".join(unsupported))
         else:
             try:
-                from avaframe.com4FlowPy.flowCoreNumba import calculationNumba
+                from avaframe.com4FlowPy.flowCoreNumba import calculationNumba, initThalwegProgress
                 calcFunc = calculationNumba
                 log.info("Using numba compute engine")
+                # count the computed thalwegs over all chunks (processes) and tiles
+                thalwegProgress = optTuple[7] if len(optTuple) > 7 else None
+                if thalwegProgress is not None and calcThalweg and calcGeneration:
+                    thalwegCounter = Value("i", thalwegProgress["nComputed"])
+                    poolOptions = {
+                        "initializer": initThalwegProgress,
+                        "initargs": (thalwegCounter, thalwegProgress["nTotal"]),
+                    }
             except ImportError:
                 log.warning("engine=numba requested but 'numba' is not installed — "
                             "falling back to the Python engine")
@@ -380,7 +461,7 @@ def run(optTuple):
         % (MPOptions["nCPU"], nProcesses, nChunks)
     )
 
-    with Pool(processes=nProcesses) as pool:
+    with Pool(processes=nProcesses, **poolOptions) as pool:
         results = pool.map(
             calcFunc,
             [
@@ -411,6 +492,9 @@ def run(optTuple):
         )
         pool.close()
         pool.join()
+    if "initargs" in poolOptions:
+        # the next tile continues counting from here
+        thalwegProgress["nComputed"] = thalwegCounter.value
 
     # TODO - NOTE:
     # Move this part into a separate function
